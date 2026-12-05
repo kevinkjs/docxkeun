@@ -66,6 +66,17 @@ export function parseTwipsMeasure(value: string | undefined): number | undefined
   }
 }
 
+/**
+ * The same measure in twips. A plain number is taken as it is (so whole twips stay exact); one
+ * with a unit is converted: `12pt` is 240 twips.
+ */
+export function parseTwips(value: string | undefined): number | undefined {
+  if (value === undefined || value === '') return undefined;
+  if (/^-?\d+(?:\.\d+)?$/.test(value.trim())) return Number.parseFloat(value);
+  const pt = parseTwipsMeasure(value);
+  return pt === undefined ? undefined : pt * TWIPS_PER_PT;
+}
+
 export type WidthType = 'dxa' | 'pct' | 'auto' | 'nil';
 
 export interface TableWidth {

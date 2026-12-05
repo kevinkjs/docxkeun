@@ -58,6 +58,21 @@ describe('styles and properties', () => {
     expect(y!.kind === 'text' && y!.props).toMatchObject({ bold: false, italic: true });
   });
 
+  it('reads line spacing written with a unit, as some writers save it', async () => {
+    // ST_SignedTwipsMeasure allows "12pt": that is 240 twips, so single spacing under lineRule auto.
+    const spaced = (line: string, rule?: string) => p('x', `<w:spacing w:line="${line}"${rule ? ` w:lineRule="${rule}"` : ''}/>`);
+    const doc = await DocxDocument.open(
+      await buildDocx({ body: spaced('12pt', 'auto') + spaced('18pt') + spaced('0.25in', 'exact') + spaced('14pt', 'atLeast') + spaced('276', 'auto') }),
+    );
+    expect(paragraphs(doc).map((x) => x.props.spacing)).toEqual([
+      { line: 1, lineRule: 'auto' },
+      { line: 1.5, lineRule: 'auto' },
+      { line: 18, lineRule: 'exact' },
+      { line: 14, lineRule: 'atLeast' },
+      { line: 276 / 240, lineRule: 'auto' },
+    ]);
+  });
+
   it('applies table style conditional formatting', async () => {
     const tbl = `<w:tbl><w:tblPr><w:tblStyle w:val="Grid"/><w:tblLook w:firstRow="1" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr>
       <w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="3000"/></w:tblGrid>

@@ -9,6 +9,7 @@ import {
   parseIntSafe,
   parseOnOff,
   parseTableWidth,
+  parseTwips,
   parseTwipsMeasure,
   type TableWidth,
 } from './units.js';
@@ -323,7 +324,8 @@ export function parseParagraphProps(pPr: XmlElement | undefined): ParagraphProps
       beforeAutospacing: attr(sp, 'w:beforeAutospacing') !== undefined ? parseOnOff(attr(sp, 'w:beforeAutospacing')) : undefined,
       afterAutospacing: attr(sp, 'w:afterAutospacing') !== undefined ? parseOnOff(attr(sp, 'w:afterAutospacing')) : undefined,
     };
-    const line = parseIntSafe(attr(sp, 'w:line'));
+    // Twips, or a number with a unit (`12pt`); under lineRule auto it counts 240ths of a line.
+    const line = parseTwips(attr(sp, 'w:line'));
     const rule = attr(sp, 'w:lineRule');
     if (line !== undefined) {
       if (rule === 'exact' || rule === 'atLeast') {
