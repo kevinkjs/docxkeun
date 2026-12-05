@@ -2,12 +2,13 @@
 
 All notable changes to docxkeun and docxkeun-fonts. Versions follow [semantic versioning](https://semver.org); while the version is 0.x, minor versions may contain breaking changes.
 
-## Unreleased
+## 0.4.1 (2026-12-05)
 
 ### docxkeun
 
 - Line spacing written with a unit (`w:line="12pt"`, as some writers save every measure) is read correctly. It was read as a plain number of twips, so "12pt" under automatic line spacing became a twentieth of a line, and the lines of such paragraphs, for example a whole signature table, were drawn on top of each other.
 - The AI's marks (`viewer.activity`) no longer slow the viewer down as they build up. Drawing them read each page's position, and the viewer's height for the change map, once per mark, right after adding the previous one, so the browser laid out the whole page again for every mark. In a long AI review (a 30-page contract with about 60 changes) redrawing the marks took about 110 ms after every change and kept growing until the page froze; it now reads each position once per pass and takes about 6 ms.
+- Saving a document whose zip holds the same part more than once no longer fails with "Duplicate zip entry". Some tools append parts to a .docx instead of replacing them (for example `docProps/app.xml` stored three times); opening now keeps the last copy, as unzip tools do, so the part is saved once.
 - Deleting a paragraph with Track Changes on now removes it outright only when its author inserted both the paragraph and all of its text. A paragraph someone else typed into is deleted as a tracked change, so rejecting the deletion brings their text back. Before, it disappeared without a trace whenever the paragraph mark was the author's own insertion.
 
 ### docxkeun chat
@@ -15,7 +16,7 @@ All notable changes to docxkeun and docxkeun-fonts. Versions follow [semantic ve
 - **Two documents at once:** "+ Second" opens a second `.docx` beside the first (dropping two files opens both), each pane with its own Open, Download and PDF buttons. Claude's tools take the document's file name (`document`), which Claude must give when two are open; a call without it is refused and changes nothing. Claude's shimmer, marks and new comments show in the document it works on, the tool lines and the selection chip name the document, and "Undo Claude's changes" restores every document the reply changed. Opening, replacing or closing a document no longer clears the conversation: Claude is told what changed. The Open, Sample, Download and PDF buttons moved from the top bar into each document's own bar.
 - **Instructions:** a new button opens a box for your own instructions to Claude (up to 4000 characters, for example "You are a legal assistant that helps me check documents for my clients."). They are added after the built-in instructions for every message, apply from your next message, and are remembered in the browser; opening another document keeps them. Locked regions and the document's protection still apply.
 
-### docxkeun-mcp
+### docxkeun-mcp 0.4.0
 
 - `--instructions <file>` gives the AI your own instructions, from a text or Markdown file of up to 4000 characters. They are added after the server's own instructions, and the AI app decides how to use them (Claude Code adds them to its system prompt). A file that is missing, unreadable or too long stops the server with one line saying why; edits to the file apply after the app reconnects.
 - `createServer()` takes `instructions` (the text itself), and `MAX_INSTRUCTIONS` and `instructionsSection` are exported.
