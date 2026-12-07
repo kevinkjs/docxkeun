@@ -2,12 +2,16 @@
 
 All notable changes to docxkeun and docxkeun-fonts. Versions follow [semantic versioning](https://semver.org); while the version is 0.x, minor versions may contain breaking changes.
 
-## Unreleased
+## 0.4.2 (2026-12-07)
 
 ### docxkeun
 
 - The viewer no longer slows down as changes pile up in a long document. After every change it redrew every page that had ever been drawn, so once the reader (or "Follow changes" in the live preview) had scrolled through a 30-page contract, each change took about 255 ms in place and about 350 ms when the file was opened again. It now redraws only the pages on or near the screen: about 70 ms and 100 ms, however far the reader has scrolled. Drawn pages further away are emptied and drawn again when they come near; apps that add to pages on `pagemount` get the event again then.
 - `viewer.load()` keeps the layout of paragraphs that did not change when it opens another version of the document (the live preview reloading a file the AI changed): only the changed paragraphs are measured again. It also keeps its font setup until the registry gets new or replaced faces, aliases or other fallbacks. Paragraphs with a hyperlink or an equation are always laid out again.
+
+### docxkeun-mcp 0.4.1
+
+- The live preview keeps up with long AI reviews: it now uses docxkeun 0.4.2, which redraws only the pages near the screen and keeps the layout of unchanged paragraphs when it reloads the file the AI changed. In a 30-page contract each change took about 350 ms to show; it now takes about 100 ms, however far "Follow changes" has scrolled.
 
 ## 0.4.1 (2026-12-05)
 
