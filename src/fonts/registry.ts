@@ -40,6 +40,7 @@ export class FontRegistry {
   private readonly families = new Map<string, FontFace[]>();
   private readonly aliases = new Map<string, string>(Object.entries(METRIC_COMPATIBLE));
   private nextId = 1;
+  private changes = 0;
   /** Families tried, in order, when a requested family is unavailable. */
   fallbacks: string[] = [];
 
@@ -66,6 +67,7 @@ export class FontRegistry {
     else list.push(face);
     this.families.set(key, list);
     if (this.fallbacks.length === 0) this.fallbacks.push(family);
+    this.changes++;
     return face;
   }
 
@@ -79,6 +81,12 @@ export class FontRegistry {
   /** Make `name` render with `family` (e.g. a corporate font with a substitute). */
   alias(name: string, family: string): void {
     this.aliases.set(name.toLowerCase(), family);
+    this.changes++;
+  }
+
+  /** @internal Counts faces added (or replaced) and aliases set: what a name resolves to may have changed since. */
+  get revision(): number {
+    return this.changes;
   }
 
   hasFamily(name: string): boolean {

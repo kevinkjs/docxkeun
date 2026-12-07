@@ -141,4 +141,46 @@ describe('loading again', () => {
     await viewer.load(bytes);
     expect((viewer as unknown as { fonts: unknown }).fonts).not.toBe(before);
   });
+
+  it('starts a new font provider when a face was replaced, an alias set or the fallbacks changed', async () => {
+    const own = registry();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const viewer = new DocxViewer(container, { fonts: own });
+    const bytes = await buildDocx({ body: p('One paragraph.') });
+    const provider = () => (viewer as unknown as { fonts: unknown }).fonts;
+    await viewer.load(bytes);
+    let before = provider();
+    // The same family and style again replaces the face: as many faces as before.
+    const caladea = BUNDLED_FONTS.find((f) => f.family === 'Caladea' && !f.bold && !f.italic)!;
+    own.add(new Uint8Array(readFileSync(join(FONTS_DIR, caladea.file))), { family: 'Carlito' });
+    await viewer.load(bytes);
+    expect(provider()).not.toBe(before);
+    before = provider();
+    own.alias('Some Font', 'Carlito');
+    await viewer.load(bytes);
+    expect(provider()).not.toBe(before);
+    before = provider();
+    own.fallbacks = [...own.fallbacks].reverse();
+    await viewer.load(bytes);
+    expect(provider()).not.toBe(before);
+  });
+
+  it('measures with a new canvas each load when there is no font registry (web fonts may have loaded since)', async () => {
+    // happy-dom has no 2D canvas: one that measures every character 10 px wide.
+    const context = { font: '', measureText: (t: string) => ({ width: [...t].length * 10 }) };
+    vi.stubGlobal('OffscreenCanvas', class {
+      getContext() {
+        return context;
+      }
+    });
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const viewer = new DocxViewer(container);
+    const bytes = await buildDocx({ body: p('One paragraph.') });
+    await viewer.load(bytes);
+    const before = (viewer as unknown as { fonts: unknown }).fonts;
+    await viewer.load(bytes);
+    expect((viewer as unknown as { fonts: unknown }).fonts).not.toBe(before);
+  });
 });

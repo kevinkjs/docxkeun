@@ -139,4 +139,13 @@ describe('layout cache across documents', () => {
     expect(cache.misses).toBe(0);
     expect(snapshot(result)).toEqual(snapshot(layoutDocument(copy, { fonts })));
   });
+
+  it('lays out equations again after a reload: how they look is in their XML, not their key', async () => {
+    const equation = (jc: string, color: string) =>
+      `<w:p><m:oMathPara><m:oMathParaPr><m:jc m:val="${jc}"/></m:oMathParaPr><m:oMath><m:r><w:rPr><w:color w:val="${color}"/></w:rPr><m:t>x=1</m:t></m:r></m:oMath></m:oMathPara></w:p>`;
+    const bytes = await buildDocx({ body: equation('left', 'FF0000') + equation('right', '000000') });
+    const { copy, result } = await twice(bytes, bytes);
+    const items = (r: LayoutResult) => r.pages[0]!.items.map((i) => JSON.stringify(i, (k, v: unknown) => (k === 'source' || k === 'inline' ? undefined : v)));
+    expect(items(result)).toEqual(items(layoutDocument(copy, { fonts })));
+  });
 });

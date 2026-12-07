@@ -162,8 +162,8 @@ export class DocxViewer {
   private doc: DocxDocument | undefined;
   private layoutResult: LayoutResult | undefined;
   private fonts: FontProvider | undefined;
-  /** The registry and face count the font provider was made for: loads keep it while they are the same. */
-  private fontsMadeFor: { registry: unknown; faces: number } | undefined;
+  /** What the registry held when the font provider was made: loads keep the provider while it is the same. */
+  private fontsMadeFor: { registry: FontRegistry; state: string } | undefined;
   private readonly registeredFaces = new Set<string>();
   private readonly imageUrls = new Map<string, string | null>();
   private readonly pagesEl: HTMLDivElement;
@@ -409,18 +409,19 @@ export class DocxViewer {
 
   private async prepareFonts(): Promise<void> {
     const registry = this.options.fonts;
-    // Keeping the provider keeps the layout cache, which holds its fonts, across loads. Faces added
-    // to the registry since may change which font a run gets: a new provider then.
-    const faces = registry && !registry.isEmpty ? registry.faces().length : 0;
-    const same = !!this.fonts && this.fontsMadeFor?.registry === registry && this.fontsMadeFor?.faces === faces;
-    this.fontsMadeFor = { registry, faces };
     if (!registry || registry.isEmpty) {
-      if (!same) this.fonts = new CanvasFontProvider();
+      // Canvas widths are measured once per font: a new canvas picks up web fonts loaded since.
+      this.fonts = new CanvasFontProvider();
+      this.fontsMadeFor = undefined;
       return;
     }
-    if (!same) {
+    // Keeping the provider keeps the layout cache, which holds its fonts, across loads. Faces added
+    // or replaced, aliases set or other fallbacks may change which font a run gets: a new one then.
+    const state = `${registry.revision}|${registry.fallbacks.join('\u0000')}`;
+    if (!this.fonts || this.fontsMadeFor?.registry !== registry || this.fontsMadeFor.state !== state) {
       const { RegistryFontProvider } = await import('../layout/fonts.js');
       this.fonts = new RegistryFontProvider(registry);
+      this.fontsMadeFor = { registry, state };
     }
     const loads: Promise<unknown>[] = [];
     for (const face of registry.faces()) {

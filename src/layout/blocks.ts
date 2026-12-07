@@ -137,8 +137,9 @@ export function paragraphBoxes(para: DocParagraph, width: number, ctx: BlockCont
   const lines = cached ? cached.lines : breakLines(atoms, geometry);
   // Soft hyphens change their atoms when lines are broken again around floats: not cached.
   if (cacheKey !== undefined && !cached && !softHyphens.length) {
-    // A link's target is tied to its w:hyperlink element: a paragraph a link touches is reused only for that element.
-    const portable = !ctxBefore.link && !ctx.tracker.ctx.link && !para.inlines.some((i) => i.kind === 'linkStart' || i.kind === 'linkEnd');
+    // Reused only for its own element: a paragraph a link touches (a link's target is tied to its
+    // w:hyperlink element) or holding an equation (its alignment and colours are in its XML, not the key).
+    const portable = !ctxBefore.link && !ctx.tracker.ctx.link && !para.inlines.some((i) => i.kind === 'linkStart' || i.kind === 'linkEnd' || i.kind === 'math');
     ctx.cache!.set(para, cacheKey, { atoms, lines, trackerAfter: ctx.tracker.ctx }, portable);
   }
 
