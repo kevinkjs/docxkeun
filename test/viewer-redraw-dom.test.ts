@@ -5,9 +5,10 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DocxEditor } from '../src/api/index.js';
 import { BUNDLED_FAMILIES, BUNDLED_FONTS, FontRegistry } from '../src/fonts/index.js';
-import type { TextItem } from '../src/layout/index.js';
+import type { LayoutCache, TextItem } from '../src/layout/index.js';
 import { DocxViewer } from '../src/render/viewer.js';
 import { buildDocx, p } from './helpers/docx.js';
+import { allInlines, inlineSources } from './helpers/inlines.js';
 
 // The bundled fonts, read by path (happy-dom's URL is not one node:fs takes).
 const FONTS_DIR = join(dirname(fileURLToPath(import.meta.url)), '../packages/fonts');
@@ -108,5 +109,36 @@ describe('drawing pages near the screen', () => {
     expect(viewer.pageElement(3)!.querySelectorAll('.docxkeun-edit-layer')).toHaveLength(1);
     const layers = (viewer.editing as unknown as { layers: Map<number, HTMLElement> }).layers;
     expect(layers.get(3)!.isConnected).toBe(true);
+  });
+});
+
+describe('loading again', () => {
+  it('reuses the layout of a reloaded copy, pointing at the new document', async () => {
+    const viewer = await viewerWithPages();
+    await viewer.load(await buildDocx({ body }));
+    const cache = (viewer as unknown as { layoutCache: LayoutCache }).layoutCache;
+    expect(cache.misses).toBe(0);
+    expect(cache.hits).toBeGreaterThan(0);
+    const mine = allInlines(viewer.document!);
+    const sources = inlineSources(viewer.layout!);
+    expect(sources.length).toBeGreaterThan(0);
+    for (const s of sources) expect(mine.has(s)).toBe(true);
+  });
+
+  it('starts a new font provider when the registry has gained faces', async () => {
+    // Its own registry: the shared one must not change.
+    const own = registry();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const viewer = new DocxViewer(container, { fonts: own });
+    const bytes = await buildDocx({ body: p('One paragraph.') });
+    await viewer.load(bytes);
+    const before = (viewer as unknown as { fonts: unknown }).fonts;
+    await viewer.load(bytes);
+    expect((viewer as unknown as { fonts: unknown }).fonts).toBe(before);
+    const carlito = BUNDLED_FONTS.find((f) => f.family === 'Carlito')!;
+    own.add(new Uint8Array(readFileSync(join(FONTS_DIR, carlito.file))), { family: 'Extra' });
+    await viewer.load(bytes);
+    expect((viewer as unknown as { fonts: unknown }).fonts).not.toBe(before);
   });
 });

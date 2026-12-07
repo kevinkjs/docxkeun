@@ -162,6 +162,8 @@ export class DocxViewer {
   private doc: DocxDocument | undefined;
   private layoutResult: LayoutResult | undefined;
   private fonts: FontProvider | undefined;
+  /** The registry and face count the font provider was made for: loads keep it while they are the same. */
+  private fontsMadeFor: { registry: unknown; faces: number } | undefined;
   private readonly registeredFaces = new Set<string>();
   private readonly imageUrls = new Map<string, string | null>();
   private readonly pagesEl: HTMLDivElement;
@@ -395,7 +397,8 @@ export class DocxViewer {
     const doc = input instanceof DocxDocument ? input : await DocxDocument.open(input, openOptions);
     this.unsubscribe?.();
     this.doc = doc;
-    this.layoutCache = new LayoutCache();
+    // The cache stays: paragraphs this document shares with the last one (the same file opened
+    // again after a change) keep their layout.
     this.unsubscribe = doc.onChange(() => this.scheduleRelayout());
     for (const url of this.imageUrls.values()) if (url) URL.revokeObjectURL(url);
     this.imageUrls.clear();
@@ -406,12 +409,19 @@ export class DocxViewer {
 
   private async prepareFonts(): Promise<void> {
     const registry = this.options.fonts;
+    // Keeping the provider keeps the layout cache, which holds its fonts, across loads. Faces added
+    // to the registry since may change which font a run gets: a new provider then.
+    const faces = registry && !registry.isEmpty ? registry.faces().length : 0;
+    const same = !!this.fonts && this.fontsMadeFor?.registry === registry && this.fontsMadeFor?.faces === faces;
+    this.fontsMadeFor = { registry, faces };
     if (!registry || registry.isEmpty) {
-      this.fonts = new CanvasFontProvider();
+      if (!same) this.fonts = new CanvasFontProvider();
       return;
     }
-    const { RegistryFontProvider } = await import('../layout/fonts.js');
-    this.fonts = new RegistryFontProvider(registry);
+    if (!same) {
+      const { RegistryFontProvider } = await import('../layout/fonts.js');
+      this.fonts = new RegistryFontProvider(registry);
+    }
     const loads: Promise<unknown>[] = [];
     for (const face of registry.faces()) {
       if (this.registeredFaces.has(face.id)) continue;
