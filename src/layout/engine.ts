@@ -7,6 +7,7 @@ import type { Block, FloatInfo, NoteRefInline } from '../model/content.js';
 import type { DocxDocument } from '../model/document.js';
 import { formatNumber, NumberingCounter } from '../model/numbering.js';
 import { parseSectionProps, type SectionProps } from '../model/props.js';
+import { serializeXml } from '../xml/index.js';
 import { blockBoxes, type BlockContext, type Box, type NoteRef, type ParagraphMeta } from './blocks.js';
 import type { LayoutCache } from './cache.js';
 import { createDrawingContext } from './shapes.js';
@@ -32,6 +33,16 @@ function providerFor(registry: FontRegistry): RegistryFontProvider {
   let p = providers.get(registry);
   if (!p) providers.set(registry, (p = new RegistryFontProvider(registry)));
   return p;
+}
+
+/** The styles, numbering and theme as written, to tell whether a reopened document's are the same. */
+function definitionsText(doc: DocxDocument): string {
+  return [doc.parts.styles, doc.parts.numbering, doc.parts.theme]
+    .map((part) => {
+      const xml = part ? doc.xmlSync(part) : undefined;
+      return xml ? serializeXml(xml) : '';
+    })
+    .join('\u0000');
 }
 
 interface SectionGroup {
@@ -615,7 +626,8 @@ class LayoutEngine {
   }
 
   run(): LayoutResult {
-    this.cache?.begin([this.fonts, this.faceCount, this.doc.theme, this.doc.styles, this.doc.numbering]);
+    const doc = this.doc;
+    this.cache?.begin({ fonts: this.fonts, faceCount: this.faceCount, definitions: [doc.theme, doc.styles, doc.numbering], fingerprint: () => definitionsText(doc) });
     const story = this.doc.body();
     const groups = splitSections(story.blocks, story.finalSection);
     const paginator = new Paginator(this);

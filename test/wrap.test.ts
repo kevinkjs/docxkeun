@@ -2,22 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { layoutDocument, type ImageItem, type TextItem } from '../src/layout/index.js';
 import { DocxDocument } from '../src/model/index.js';
 import { buildDocx, p } from './helpers/docx.js';
+import { floating } from './helpers/drawings.js';
 import { testRegistry } from './helpers/fonts.js';
-
-const EMU = 12700;
-
-/** A floating picture anchored in a paragraph, at (x, y) from the column / paragraph. */
-function floating(options: { wrap: string; x?: number; y?: number; w?: number; h?: number; dist?: number; align?: string }): string {
-  const { w = 120, h = 90, x = 0, y = 0, dist = 9 } = options;
-  const posH = options.align ? `<wp:align>${options.align}</wp:align>` : `<wp:posOffset>${x * EMU}</wp:posOffset>`;
-  return (
-    `<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="${dist * EMU}" distR="${dist * EMU}" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">` +
-    `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column">${posH}</wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>${y * EMU}</wp:posOffset></wp:positionV>` +
-    `<wp:extent cx="${w * EMU}" cy="${h * EMU}"/>${options.wrap}<wp:docPr id="1" name="Picture 1"/>` +
-    `<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rIdMissing"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>` +
-    `</wp:anchor></w:drawing></w:r>`
-  );
-}
 
 const words = (n: number, prefix = 'w') => Array.from({ length: n }, (_, i) => `${prefix}${i}`).join(' ');
 

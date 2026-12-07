@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { DocxEditor } from '../src/api/index.js';
-import { LayoutCache, layoutDocument, type LayoutResult } from '../src/layout/index.js';
+import { LayoutCache, layoutDocument, type LayoutResult, type TextItem } from '../src/layout/index.js';
+import type { DocParagraph, LinkStartInline } from '../src/model/content.js';
+import { linkSource } from '../src/model/fields.js';
 import { DocxDocument } from '../src/model/index.js';
 import { buildDocx, p } from './helpers/docx.js';
+import { floating } from './helpers/drawings.js';
 import { testRegistry } from './helpers/fonts.js';
+import { allInlines, inlineSources } from './helpers/inlines.js';
 
 const fonts = testRegistry();
 
@@ -61,5 +65,78 @@ describe('layout cache', () => {
     const after = layoutDocument(doc, { fonts, cache });
     expect(cache.hits).toBe(0);
     expect(snapshot(after)).toEqual(snapshot(layoutDocument(doc, { fonts })));
+  });
+});
+
+const cell = (text: string) => `<w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${p(text)}</w:tc>`;
+const table = `<w:tbl><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid><w:tr>${cell('Cell A')}${cell('Cell B')}</w:tr></w:tbl>`;
+const paras = (change?: number) => Array.from({ length: 12 }, (_, i) => p(i === change ? `Para ${i} changed ${lorem}` : `Para ${i} ${lorem}`)).join('');
+const reloadBody = (change?: number) => paras(change) + p('Same') + p('Same') + table + p('After the table');
+
+/** Lay out `first` with a new cache, then `second` with the same cache. */
+async function twice(first: Uint8Array, second: Uint8Array) {
+  const cache = new LayoutCache();
+  layoutDocument(await DocxDocument.open(first), { fonts, cache });
+  const laidOut = cache.misses;
+  const copy = await DocxDocument.open(second);
+  const result = layoutDocument(copy, { fonts, cache });
+  return { cache, laidOut, copy, result };
+}
+
+describe('layout cache across documents', () => {
+  it('reuses every paragraph of a reloaded copy, pointing at the new document', async () => {
+    const bytes = await buildDocx({ body: reloadBody() });
+    const { cache, laidOut, copy, result } = await twice(bytes, bytes);
+    expect(cache.misses).toBe(0);
+    expect(cache.hits).toBe(laidOut);
+    expect(snapshot(result)).toEqual(snapshot(layoutDocument(copy, { fonts })));
+    const mine = allInlines(copy);
+    const sources = inlineSources(result);
+    expect(sources.length).toBeGreaterThan(0);
+    for (const s of sources) expect(mine.has(s)).toBe(true);
+    // Two paragraphs with the same text each point at their own inlines.
+    const same = result.pages.flatMap((pg) => pg.items).filter((i): i is TextItem => i.type === 'text' && i.text.startsWith('Same'));
+    expect(same).toHaveLength(2);
+    expect(new Set(same.map((i) => i.source!.inline)).size).toBe(2);
+  });
+
+  it('lays out again only the paragraph that changed in a reloaded copy', async () => {
+    const { cache, laidOut } = await twice(await buildDocx({ body: reloadBody() }), await buildDocx({ body: reloadBody(5) }));
+    expect(cache.misses).toBe(1);
+    expect(cache.hits).toBe(laidOut - 1);
+  });
+
+  it('starts over when a reloaded copy has other styles', async () => {
+    const styles = (sz: number) => `<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="${sz}"/></w:rPr></w:rPrDefault></w:docDefaults>`;
+    const { cache } = await twice(await buildDocx({ body: reloadBody(), styles: styles(22) }), await buildDocx({ body: reloadBody(), styles: styles(40) }));
+    expect(cache.hits).toBe(0);
+  });
+
+  it('keeps paragraphs for reuse by content only from the last run', async () => {
+    const a = await buildDocx({ body: reloadBody() });
+    const b = await buildDocx({ body: Array.from({ length: 12 }, (_, i) => p(`Other ${i} ${lorem}`)).join('') });
+    const cache = new LayoutCache();
+    layoutDocument(await DocxDocument.open(a), { fonts, cache });
+    layoutDocument(await DocxDocument.open(b), { fonts, cache });
+    layoutDocument(await DocxDocument.open(a), { fonts, cache });
+    expect(cache.hits).toBe(0);
+  });
+
+  it('lays out a paragraph with a hyperlink again after a reload, tied to the new link', async () => {
+    const body = p('Before') + '<w:p><w:hyperlink w:anchor="end"><w:r><w:t>Go to the end</w:t></w:r></w:hyperlink></w:p>' + p('After');
+    const bytes = await buildDocx({ body });
+    const { cache, copy, result } = await twice(bytes, bytes);
+    expect(cache.misses).toBe(1);
+    const area = result.pages[0]!.links[0]!;
+    const start = (copy.body().blocks[1] as DocParagraph).inlines.find((i): i is LinkStartInline => i.kind === 'linkStart')!;
+    expect(linkSource(area.target)).toBe(start.el);
+  });
+
+  it('breaks a reused right-to-left paragraph around a floating picture as a fresh layout does', async () => {
+    const body = `<w:p><w:pPr><w:bidi/></w:pPr>${floating({ wrap: '<wp:wrapSquare wrapText="bothSides"/>' })}<w:r><w:rPr><w:rtl/></w:rPr><w:t>${'سلام عليكم '.repeat(60)}</w:t></w:r></w:p>`;
+    const bytes = await buildDocx({ body });
+    const { cache, copy, result } = await twice(bytes, bytes);
+    expect(cache.misses).toBe(0);
+    expect(snapshot(result)).toEqual(snapshot(layoutDocument(copy, { fonts })));
   });
 });

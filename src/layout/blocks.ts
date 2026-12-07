@@ -110,7 +110,8 @@ export function paragraphBoxes(para: DocParagraph, width: number, ctx: BlockCont
   // Note numbers depend on order: ask for them even when the paragraph comes from the cache.
   const noteLabels = para.inlines.filter((i): i is NoteRefInline => i.kind === 'noteRef').map((i) => ctx.noteLabel(i));
   const cacheKey = ctx.cache ? paragraphKey(para, [width, label, noteLabels, ctx.tracker.ctx, ctx.defaultTab]) : undefined;
-  const cached = cacheKey !== undefined ? ctx.cache!.get(para.el, cacheKey) : undefined;
+  const ctxBefore = ctx.tracker.ctx;
+  const cached = cacheKey !== undefined ? ctx.cache!.get(para, cacheKey) : undefined;
   let atoms: Atom[];
   if (cached) {
     atoms = cached.atoms;
@@ -135,7 +136,11 @@ export function paragraphBoxes(para: DocParagraph, width: number, ctx: BlockCont
   const softHyphens = atoms.filter((a): a is Extract<typeof a, { kind: 'char' }> => a.kind === 'char' && !!a.softHyphen).map((a) => ({ atom: a, ch: a.ch, width: a.width }));
   const lines = cached ? cached.lines : breakLines(atoms, geometry);
   // Soft hyphens change their atoms when lines are broken again around floats: not cached.
-  if (cacheKey !== undefined && !cached && !softHyphens.length) ctx.cache!.set(para.el, cacheKey, { atoms, lines, trackerAfter: ctx.tracker.ctx });
+  if (cacheKey !== undefined && !cached && !softHyphens.length) {
+    // A link's target is tied to its w:hyperlink element: a paragraph a link touches is reused only for that element.
+    const portable = !ctxBefore.link && !ctx.tracker.ctx.link && !para.inlines.some((i) => i.kind === 'linkStart' || i.kind === 'linkEnd');
+    ctx.cache!.set(para, cacheKey, { atoms, lines, trackerAfter: ctx.tracker.ctx }, portable);
+  }
 
   let before = spacing.beforeAutospacing ? 14 : (spacing.before ?? 0);
   const after = spacing.afterAutospacing ? 14 : (spacing.after ?? 0);

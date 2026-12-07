@@ -64,6 +64,12 @@ export function bidiOf(atoms: Atom[]): BidiInfo | undefined {
   return infos.get(atoms);
 }
 
+/** Give a copy of a paragraph's atoms (same atoms, same order) the original's bidi levels. */
+export function shareBidi(from: Atom[], to: Atom[]): void {
+  const info = infos.get(from);
+  if (info) infos.set(to, info);
+}
+
 /** Atom indices of a line in visual order (left to right on the page), with each atom's level. */
 export function visualAtoms(info: BidiInfo, start: number, end: number): Array<{ atom: number; level: number }> {
   const s = info.offsets[start]!;
