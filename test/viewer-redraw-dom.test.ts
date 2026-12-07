@@ -1,0 +1,112 @@
+// @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DocxEditor } from '../src/api/index.js';
+import { BUNDLED_FAMILIES, BUNDLED_FONTS, FontRegistry } from '../src/fonts/index.js';
+import type { TextItem } from '../src/layout/index.js';
+import { DocxViewer } from '../src/render/viewer.js';
+import { buildDocx, p } from './helpers/docx.js';
+
+// The bundled fonts, read by path (happy-dom's URL is not one node:fs takes).
+const FONTS_DIR = join(dirname(fileURLToPath(import.meta.url)), '../packages/fonts');
+function registry(): FontRegistry {
+  const r = new FontRegistry();
+  for (const f of BUNDLED_FONTS) r.add(new Uint8Array(readFileSync(join(FONTS_DIR, f.file))), { family: f.family, bold: f.bold, italic: f.italic });
+  r.fallbacks = [...BUNDLED_FAMILIES];
+  return r;
+}
+const fonts = registry();
+
+const lorem = 'Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.';
+const body = Array.from({ length: 80 }, (_, i) => p(`Paragraph ${i + 1} ${lorem} ${lorem}`)).join('');
+
+// happy-dom's IntersectionObserver never reports: the tests say which pages are near the screen.
+let observed: IntersectionObserverCallback | undefined;
+
+beforeEach(() => {
+  // happy-dom has no FontFace: the registry's metrics are all layout needs.
+  vi.stubGlobal('FontFace', class {
+    load() {
+      return Promise.resolve(this);
+    }
+  });
+  if (!(document as { fonts?: unknown }).fonts) Object.defineProperty(document, 'fonts', { value: { add() {} }, configurable: true });
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: IntersectionObserverCallback) {
+      observed = callback;
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
+});
+
+afterEach(() => {
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
+  observed = undefined;
+});
+
+/** Report pages coming near the screen (on) or leaving it. */
+function near(viewer: DocxViewer, pages: number[], on: boolean): void {
+  observed!(pages.map((i) => ({ target: viewer.pageElement(i)!.parentElement!, isIntersecting: on }) as unknown as IntersectionObserverEntry), {} as IntersectionObserver);
+}
+
+/** A viewer showing 80 long paragraphs (five pages or more), with no page drawn yet. */
+async function viewerWithPages(options: { editable?: boolean } = {}): Promise<DocxViewer> {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const viewer = new DocxViewer(container, { fonts, editable: options.editable });
+  await viewer.load(await buildDocx({ body }));
+  expect(viewer.layout!.pages.length).toBeGreaterThanOrEqual(5);
+  return viewer;
+}
+
+const sorted = (pages: number[]) => [...pages].sort((a, b) => a - b);
+
+/** Four pages drawn, pages 2 and 3 then far from the screen, and a change drawn. */
+async function changedWithFarPages(): Promise<DocxViewer> {
+  const viewer = await viewerWithPages();
+  near(viewer, [0, 1, 2, 3], true);
+  expect(sorted(viewer.mountedPages)).toEqual([0, 1, 2, 3]);
+  near(viewer, [2, 3], false);
+  const pages = viewer.layout!.pages.length;
+  const editor = new DocxEditor(viewer.document!);
+  editor.insertText(editor.find('Paragraph 1 ')[0]!.end, 'CHANGED ');
+  viewer.relayout();
+  // Same page sizes: the viewer redraws in place.
+  expect(viewer.layout!.pages.length).toBe(pages);
+  return viewer;
+}
+
+describe('drawing pages near the screen', () => {
+  it('redraws the pages near the screen and empties the others when a change is drawn', async () => {
+    const viewer = await changedWithFarPages();
+    expect(sorted(viewer.mountedPages)).toEqual([0, 1]);
+    expect(viewer.pageElement(2)!.childElementCount).toBe(0);
+    expect(viewer.pageElement(3)!.childElementCount).toBe(0);
+    expect(viewer.pageElement(0)!.textContent).toContain('CHANGED');
+  });
+
+  it('draws an emptied page from the current layout when it comes near again', async () => {
+    const viewer = await changedWithFarPages();
+    near(viewer, [3], true);
+    expect(viewer.mountedPages).toContain(3);
+    const first = viewer.layout!.pages[3]!.items.find((i): i is TextItem => i.type === 'text')!;
+    expect(viewer.pageElement(3)!.textContent).toContain(first.text);
+  });
+
+  it('takes the editing layer off an emptied page and puts it back with the page', async () => {
+    const viewer = await viewerWithPages({ editable: true });
+    near(viewer, [0, 1, 2, 3], true);
+    near(viewer, [3], false);
+    viewer.relayout();
+    expect(viewer.pageElement(3)!.querySelector('.docxkeun-edit-layer')).toBeNull();
+    near(viewer, [3], true);
+    expect(viewer.pageElement(3)!.querySelectorAll('.docxkeun-edit-layer')).toHaveLength(1);
+    const layers = (viewer.editing as unknown as { layers: Map<number, HTMLElement> }).layers;
+    expect(layers.get(3)!.isConnected).toBe(true);
+  });
+});

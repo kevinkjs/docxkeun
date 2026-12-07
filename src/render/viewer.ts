@@ -167,6 +167,8 @@ export class DocxViewer {
   private readonly pagesEl: HTMLDivElement;
   private readonly rows: HTMLDivElement[] = [];
   private readonly mounted = new Set<number>();
+  /** Pages the observer reports on or near the screen. */
+  private readonly near = new Set<number>();
   private observer: IntersectionObserver | undefined;
   private commentMap = new Map<string, CommentInfo>();
   private threadCache: CommentThread[] | undefined;
@@ -432,10 +434,15 @@ export class DocxViewer {
     this.commentMap = new Map(readComments(this.doc).map((c) => [c.id, c]));
     this.threadCache = undefined;
     this.commentsCtl.sync();
-    // Same pages and sizes (the usual case while typing): redraw the mounted pages in place.
+    // Same pages and sizes (the usual case while typing): redraw in place the drawn pages near the
+    // screen. Drawn pages further away are emptied and drawn again when they come near: redrawing
+    // every page ever scrolled past made each change slower the further the reader had scrolled.
     const shape = this.shapeKey();
     if (shape === this.renderedShape && this.rows.length) {
-      for (const i of [...this.mounted]) this.mountPage(i);
+      for (const i of [...this.mounted]) {
+        if (this.near.has(i)) this.mountPage(i);
+        else this.unmountPage(i);
+      }
     } else this.buildRows();
     this.emit('layout', { pages: this.layoutResult.pages });
   }
@@ -487,6 +494,7 @@ export class DocxViewer {
     this.rows.length = 0;
     this.renderedShape = this.shapeKey();
     this.mounted.clear();
+    this.near.clear();
     const gutterWidth = Math.max(0, this.commentsCtl.width - 12);
     this.observer = new IntersectionObserver((entries) => this.onIntersect(entries), { root: this.root, rootMargin: '600px 0px' });
     result.pages.forEach((page, i) => {
@@ -519,8 +527,19 @@ export class DocxViewer {
     for (const entry of entries) {
       const i = this.rows.indexOf(entry.target as HTMLDivElement);
       if (i < 0) continue;
-      if (entry.isIntersecting && !this.mounted.has(i)) this.mountPage(i);
+      if (!entry.isIntersecting) {
+        this.near.delete(i);
+        continue;
+      }
+      this.near.add(i);
+      if (!this.mounted.has(i)) this.mountPage(i);
     }
+  }
+
+  /** Empty a drawn page; its row keeps its size, so nothing below it moves. */
+  private unmountPage(i: number): void {
+    (this.rows[i]?.firstElementChild as HTMLDivElement | null)?.replaceChildren();
+    this.mounted.delete(i);
   }
 
   private mountPage(i: number): void {
@@ -535,7 +554,7 @@ export class DocxViewer {
     this.emit('pagemount', { index: i, element: pageEl, page });
     if (missing.length) {
       void this.loadImages(missing).then(() => {
-        if (this.layoutResult?.pages[i] === page) {
+        if (this.layoutResult?.pages[i] === page && this.mounted.has(i)) {
           this.mounted.delete(i);
           this.mountPage(i);
         }
