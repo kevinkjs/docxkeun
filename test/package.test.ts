@@ -28,6 +28,7 @@ function target(entry: unknown, conditions: string[]): string | undefined {
 describe.each([
   ['docxkeun', '../package.json'],
   ['docxkeun-fonts', '../packages/fonts/package.json'],
+  ['docxkeun-mcp', '../packages/mcp/package.json'],
 ])('%s exports', (_name, path) => {
   const exports: Record<string, unknown> = readJson(path).exports;
 
@@ -56,5 +57,16 @@ describe.skipIf(!built)('require()', () => {
     const require = createRequire(new URL('../packages/fonts/index.js', import.meta.url));
     const { fontUrls } = require('docxkeun-fonts');
     expect(String(fontUrls['Carlito-Regular.ttf'])).toMatch(/^file:.*\/packages\/fonts\/Carlito-Regular\.ttf$/);
+  });
+});
+
+const mcpBuilt = existsSync(new URL('../packages/mcp/dist/index.js', import.meta.url));
+
+describe.skipIf(!mcpBuilt)('require() of docxkeun-mcp', () => {
+  it('loads the server library (from the build)', () => {
+    const require = createRequire(new URL('../packages/mcp/dist/index.js', import.meta.url));
+    const mcp = require('docxkeun-mcp');
+    expect(typeof mcp.createServer).toBe('function');
+    expect(typeof mcp.startPreview).toBe('function');
   });
 });

@@ -2,6 +2,12 @@
 
 All notable changes to docxkeun and docxkeun-fonts. Versions follow [semantic versioning](https://semver.org); while the version is 0.x, minor versions may contain breaking changes.
 
+## Unreleased
+
+### docxkeun-mcp
+
+- `require('docxkeun-mcp')` works on Node 22.12+, for using `createServer()` and `startPreview()` from CommonJS: its `exports` entry now has a `default` beside `import`, as docxkeun's and docxkeun-fonts' have since 0.4.3 and 0.1.2. Before, `require()` stopped with `ERR_PACKAGE_PATH_NOT_EXPORTED`.
+
 ## 0.4.3 (2026-12-10)
 
 ### docxkeun
