@@ -2,7 +2,7 @@
 
 All notable changes to docxkeun and docxkeun-fonts. Versions follow [semantic versioning](https://semver.org); while the version is 0.x, minor versions may contain breaking changes.
 
-## Unreleased
+## 0.4.3 (2026-12-10)
 
 ### docxkeun
 
@@ -10,7 +10,7 @@ All notable changes to docxkeun and docxkeun-fonts. Versions follow [semantic ve
 - The README has a Next.js section: the viewer in a `'use client'` file, PDF export in a route handler, `serverExternalPackages: ['docxkeun-fonts']` for reading the fonts on the server, and what Jest needs.
 - `require('docxkeun')` works on Node 22.12+, as the README says, and Jest finds the package: every entry in `exports` now has a `default` beside `import`. Before, `require()` stopped with `ERR_PACKAGE_PATH_NOT_EXPORTED` and Jest with "Cannot find module 'docxkeun'".
 
-### docxkeun-fonts
+### docxkeun-fonts 0.1.2
 
 - `require('docxkeun-fonts')` works on Node 22.12+ and Jest finds the package, for the same reason (a `default` entry in `exports`).
 - The README notes the `serverExternalPackages` setting for reading the fonts on the server in Next.js.
