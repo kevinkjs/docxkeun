@@ -9,9 +9,12 @@
 import type { OpenOptions } from '../model/document.js';
 import { DocxViewer, type ViewerOptions } from '../render/viewer.js';
 
-/** The slice of React this binding uses. */
-export interface ReactLike {
-  createElement(type: string, props: Record<string, unknown> | null): unknown;
+/**
+ * The slice of React this binding uses. `Element` is what its createElement returns (inferred from
+ * the React you pass), so the component's type is one your React accepts in JSX.
+ */
+export interface ReactLike<Element = unknown> {
+  createElement(type: string, props: Record<string, unknown> | null): Element;
   useRef<T>(initial: T | null): { current: T | null };
   useEffect(effect: () => void | (() => void), deps?: unknown[]): void;
 }
@@ -26,8 +29,8 @@ export interface DocxViewProps extends ViewerOptions {
   onError?(error: Error): void;
 }
 
-export function createDocxViewerComponent(React: ReactLike) {
-  return function DocxView(props: DocxViewProps) {
+export function createDocxViewerComponent<Element>(React: ReactLike<Element>): (props: DocxViewProps) => Element {
+  return function DocxView(props: DocxViewProps): Element {
     const host = React.useRef<HTMLDivElement>(null);
     const viewerRef = React.useRef<DocxViewer>(null);
     const { file, openOptions, className, style, onReady, onError, ...options } = props;

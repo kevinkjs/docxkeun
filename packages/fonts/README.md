@@ -36,6 +36,8 @@ import { readFile } from 'node:fs/promises';
 await loadBundledFonts(fonts, { load: (file) => readFile(fontUrls[file]) });
 ```
 
+In Next.js, add `serverExternalPackages: ['docxkeun-fonts']` to `next.config` before reading the fonts on the server. Bundled into Next's server code, `fontUrls` holds Next's own URL objects, which `fs.readFile` refuses.
+
 You can also host the `.ttf` files yourself and pass `{ baseUrl: 'https://cdn.example.com/fonts/' }`.
 
 ## License

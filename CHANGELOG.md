@@ -2,6 +2,13 @@
 
 All notable changes to docxkeun and docxkeun-fonts. Versions follow [semantic versioning](https://semver.org); while the version is 0.x, minor versions may contain breaking changes.
 
+## Unreleased
+
+### docxkeun
+
+- `docxkeun/react`: the component from `createDocxViewerComponent(React)` is now typed as returning what your React's `createElement` returns. It was typed as returning `unknown`, which React 19's types do not accept as a component, so TypeScript stopped at `<DocxView />` with "'DocxView' cannot be used as a JSX component", and `next build` failed. `ReactLike` takes that element type as a parameter (default `unknown`).
+- The README has a Next.js section: the viewer in a `'use client'` file, PDF export in a route handler, and `serverExternalPackages: ['docxkeun-fonts']` for reading the fonts on the server.
+
 ## 0.4.2 (2026-12-07)
 
 ### docxkeun

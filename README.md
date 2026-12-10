@@ -368,6 +368,62 @@ const DocxView = createDocxViewerComponent(React);  // no React dependency in do
 <DocxView file={bytes} fonts={fonts} onReady={(viewer) => setViewer(viewer)} />
 ```
 
+The component's type follows your React's, so `<DocxView />` type-checks with React 19. Its options are read once when it appears: create it after the fonts are loaded, or change its `key` to apply new options.
+
+### Next.js
+
+docxkeun works in the App Router, with Turbopack or webpack:
+
+- **The viewer runs in the browser.** Make it in a file that starts with `'use client'`. It is created after the page loads, so the server sends an empty box.
+- **Opening, editing and PDF export also run on the server**, in server components and route handlers.
+- **Reading the fonts on the server needs one setting.** Next.js bundles packages into its server code, and bundled, `fontUrls` holds Next's own URL objects, which `fs.readFile` refuses. Keep `docxkeun-fonts` out of the server bundle:
+
+```ts
+// next.config.ts
+import type { NextConfig } from 'next';
+
+const nextConfig: NextConfig = { serverExternalPackages: ['docxkeun-fonts'] };
+export default nextConfig;
+```
+
+```tsx
+// app/document-view.tsx
+'use client';
+import * as React from 'react';
+import { FontRegistry, loadBundledFonts } from 'docxkeun';
+import { createDocxViewerComponent } from 'docxkeun/react';
+import { fontUrls } from 'docxkeun-fonts';
+
+const DocxView = createDocxViewerComponent(React);
+
+export function DocumentView({ file }: { file: Blob | Uint8Array | null }) {
+  const [fonts, setFonts] = React.useState<FontRegistry | null>(null);
+  React.useEffect(() => {
+    const registry = new FontRegistry();
+    loadBundledFonts(registry, { urls: fontUrls }).then(() => setFonts(registry));
+  }, []);
+  return fonts ? <DocxView file={file} fonts={fonts} style={{ height: '80vh' }} /> : null;
+}
+```
+
+```ts
+// app/api/pdf/route.ts: POST a .docx, get a PDF back
+import { readFile } from 'node:fs/promises';
+import { FontRegistry, loadBundledFonts, openDocx } from 'docxkeun';
+import { exportPdf } from 'docxkeun/pdf';
+import { fontUrls } from 'docxkeun-fonts';
+
+const fonts = new FontRegistry();
+let fontsLoaded: Promise<unknown> | undefined;
+
+export async function POST(request: Request) {
+  await (fontsLoaded ??= loadBundledFonts(fonts, { load: (file) => readFile(fontUrls[file]) }));
+  const doc = await openDocx(await request.arrayBuffer());
+  const pdf = await exportPdf(doc, { fonts });
+  return new Response(new Uint8Array(pdf), { headers: { 'content-type': 'application/pdf' } });
+}
+```
+
 ## AI assistants (MCP)
 
 [`docxkeun-mcp`](packages/mcp#readme) is an [MCP](https://modelcontextprotocol.io) server built on docxkeun. It gives Claude Code, Claude Desktop and other MCP clients tools to read documents (including pictures, charts, equations, headers, footers and notes), find and replace text, fill templates, format paragraphs, insert pictures and footnotes, comment, record and review tracked changes, lock regions, set protection and passwords, and export PDFs, limited to the folders you choose and to a role (viewer, commenter, editor or owner).
