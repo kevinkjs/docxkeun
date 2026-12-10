@@ -7,7 +7,13 @@ All notable changes to docxkeun and docxkeun-fonts. Versions follow [semantic ve
 ### docxkeun
 
 - `docxkeun/react`: the component from `createDocxViewerComponent(React)` is now typed as returning what your React's `createElement` returns. It was typed as returning `unknown`, which React 19's types do not accept as a component, so TypeScript stopped at `<DocxView />` with "'DocxView' cannot be used as a JSX component", and `next build` failed. `ReactLike` takes that element type as a parameter (default `unknown`).
-- The README has a Next.js section: the viewer in a `'use client'` file, PDF export in a route handler, and `serverExternalPackages: ['docxkeun-fonts']` for reading the fonts on the server.
+- The README has a Next.js section: the viewer in a `'use client'` file, PDF export in a route handler, `serverExternalPackages: ['docxkeun-fonts']` for reading the fonts on the server, and what Jest needs.
+- `require('docxkeun')` works on Node 22.12+, as the README says, and Jest finds the package: every entry in `exports` now has a `default` beside `import`. Before, `require()` stopped with `ERR_PACKAGE_PATH_NOT_EXPORTED` and Jest with "Cannot find module 'docxkeun'".
+
+### docxkeun-fonts
+
+- `require('docxkeun-fonts')` works on Node 22.12+ and Jest finds the package, for the same reason (a `default` entry in `exports`).
+- The README notes the `serverExternalPackages` setting for reading the fonts on the server in Next.js.
 
 ## 0.4.2 (2026-12-07)
 

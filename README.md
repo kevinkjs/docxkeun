@@ -376,6 +376,7 @@ docxkeun works in the App Router, with Turbopack or webpack:
 
 - **The viewer runs in the browser.** Make it in a file that starts with `'use client'`. It is created after the page loads, so the server sends an empty box.
 - **Opening, editing and PDF export also run on the server**, in server components and route handlers.
+- **Jest:** `next/jest` leaves packages in `node_modules` untransformed except those in `transpilePackages`, and docxkeun is ESM-only. Add `'docxkeun'` to `transpilePackages`, and mock the fonts in tests: `jest.mock('docxkeun-fonts', () => ({ fontUrls: {} }))`.
 - **Reading the fonts on the server needs one setting.** Next.js bundles packages into its server code, and bundled, `fontUrls` holds Next's own URL objects, which `fs.readFile` refuses. Keep `docxkeun-fonts` out of the server bundle:
 
 ```ts
