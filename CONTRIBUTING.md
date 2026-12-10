@@ -30,5 +30,5 @@ The repository holds three published packages and one app (a pnpm workspace):
 ## Releasing (maintainers)
 
 1. Update versions in `package.json` (and in `packages/fonts/package.json` or `packages/mcp/package.json` if those changed) and the changelog. When docxkeun's minor version changes, update the `docxkeun` range in `packages/mcp/package.json` too (a test checks it).
-2. Commit, then tag: `git tag v0.1.0 && git push origin v0.1.0`.
+2. Commit, then tag: `git tag v0.1.0 && git push origin v0.1.0`. The tag must match docxkeun's version. To release only docxkeun-mcp, tag its version instead: `git tag docxkeun-mcp-v0.4.2 && git push origin docxkeun-mcp-v0.4.2`.
 3. The release workflow tests, builds and publishes the packages to npm (with provenance once the repository is public). Packages whose version already exists on npm are skipped.

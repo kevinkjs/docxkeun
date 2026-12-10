@@ -2,9 +2,10 @@ name: Release
 
 # Push a tag like v0.1.0 to publish. Each package is published only if its version
 # is not on npm yet, so docxkeun-fonts and docxkeun-mcp are skipped when they did not change.
+# For a docxkeun-mcp release without a new docxkeun, push a tag like docxkeun-mcp-v0.4.2.
 on:
   push:
-    tags: ['v*']
+    tags: ['v*', 'docxkeun-mcp-v*']
 
 permissions:
   contents: read
@@ -27,7 +28,15 @@ jobs:
         run: npm install -g npm@11
       - run: pnpm install --frozen-lockfile
       - name: Tag must match the package version
-        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+        run: |
+          case "$GITHUB_REF_NAME" in
+            docxkeun-mcp-v*) expected="docxkeun-mcp-v$(node -p "require('./packages/mcp/package.json').version")" ;;
+            *) expected="v$(node -p "require('./package.json').version")" ;;
+          esac
+          if [ "$expected" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match the package version ($expected)"
+            exit 1
+          fi
       - run: pnpm typecheck
       - run: pnpm build
       - run: pnpm build:mcp

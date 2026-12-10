@@ -1,6 +1,6 @@
 {
   "name": "docxkeun-mcp",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "MCP server for Word .docx files: lets Claude and other AI assistants read, edit, comment on, track changes in, protect and convert .docx files to PDF, with a live preview that shows the AI at work. Built on docxkeun.",
   "license": "MIT",
   "author": "Kevin Jeremia (https://github.com/kevinkjs)",

@@ -2,7 +2,9 @@
 
 All notable changes to docxkeun and docxkeun-fonts. Versions follow [semantic versioning](https://semver.org); while the version is 0.x, minor versions may contain breaking changes.
 
-## Unreleased
+## docxkeun-mcp 0.4.2 (2026-12-10)
+
+Only docxkeun-mcp is released; docxkeun stays at 0.4.3 and docxkeun-fonts at 0.1.2.
 
 ### docxkeun-mcp
 
