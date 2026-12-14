@@ -166,3 +166,60 @@ describe('characters no registered font has', () => {
     expect(widths.get('A')).toBeCloseTo((1366 / 2048) * 11, 3);
   });
 });
+
+describe('justified Chinese and Japanese text', () => {
+  // Word fills a justified line of East Asian text by spreading the extra room over the gaps after its
+  // characters as well as over its spaces, so the few spaces don't open up and lines without one fill too.
+  const RIGHT = 612 - 72;
+  const SPACE = (569 / 2048) * 11; // Liberation Sans space at 11pt
+  const KANA = 'あいうえおかきくけこ';
+  const isCjk = (c: string) => c.codePointAt(0)! >= 0x3000;
+  const arial = testRegistry().resolve('Arial', false, false)!.face.font;
+  const natural = (c: string) => (arial.advance(arial.glyphId(c.codePointAt(0)!)) / arial.unitsPerEm) * 11;
+
+  function lines(page: Page) {
+    return lineYs(page).map((y) =>
+      texts(page)
+        .filter((t) => Math.abs(t.y - y) < 0.01)
+        .flatMap((t) => t.chars.map((c, i) => ({ c, x: t.xs[i]!, width: t.widths[i]! }))),
+    );
+  }
+
+  it('fills each full line, spreading the room evenly over the gaps after the characters and the space', async () => {
+    // 100 kana of 11pt and one space: 42 kana and the space fill the first line, 42 kana the second.
+    const text = `${KANA.repeat(3)} ${KANA.repeat(7)}`;
+    const { result } = await layout(p(text, '<w:jc w:val="both"/>', '<w:rFonts w:eastAsia="Calibri"/>'));
+    const [first, second, last] = lines(result.pages[0]!);
+    expect([first!.length, second!.length]).toEqual([43, 42]);
+    for (const line of [first!, second!]) {
+      const end = line.at(-1)!;
+      expect(end.x + end.width).toBeCloseTo(RIGHT, 3);
+      // Every gap gets the same share: after each character but the last, and at the space.
+      const added = line.slice(0, -1).map((g) => g.width - (g.c === ' ' ? SPACE : 11));
+      for (const a of added) expect(a).toBeCloseTo((468 - 42 * 11 - (line.length === 43 ? SPACE : 0)) / (line.length - 1), 5);
+      expect(end.width).toBeCloseTo(11, 5);
+    }
+    // The last line keeps its natural spacing.
+    for (const g of last!) expect(g.width).toBeCloseTo(11, 5);
+  });
+
+  it('keeps Latin words in a Japanese line tight, adding room only after East Asian characters and at spaces', async () => {
+    const text = `${KANA.repeat(2)}5,000 Kcal/Kg${KANA.repeat(5)}`;
+    const { result } = await layout(p(text, '<w:jc w:val="both"/>', '<w:rFonts w:eastAsia="Calibri"/>'));
+    const [first] = lines(result.pages[0]!);
+    const end = first!.at(-1)!;
+    expect(end.x + end.width).toBeCloseTo(RIGHT, 3);
+    for (const g of first!) if (!isCjk(g.c) && g.c !== ' ') expect(g.width, g.c).toBeCloseTo(natural(g.c), 5);
+    const space = first!.find((g) => g.c === ' ')!;
+    const kana = first!.filter((g) => isCjk(g.c)).slice(0, -1);
+    expect(space.width - SPACE).toBeCloseTo(kana[0]!.width - 11, 5);
+    expect(kana[0]!.width).toBeGreaterThan(11);
+  });
+
+  it('leaves justified Latin text spreading its room over the spaces only', async () => {
+    const { result } = await layout(p(LOREM, '<w:jc w:val="both"/>'));
+    const [first] = lines(result.pages[0]!);
+    const letters = first!.filter((g) => g.c !== ' ');
+    for (const g of letters) expect(g.width, g.c).toBeCloseTo(natural(g.c), 5);
+  });
+});

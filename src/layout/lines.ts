@@ -690,38 +690,28 @@ function finishLine(
       const a = atoms[i]!;
       if (!(a.kind === 'break' || (a.kind === 'char' && a.space))) lastContent = i;
     }
-    const spaces: number[] = [];
-    for (let i = Math.max(start, lastTab + 1); i < lastContent; i++) {
+    // The room goes to the spaces and, as Word does, to the gap after each Chinese, Japanese or Korean
+    // character, so such a line fills evenly instead of opening up its few spaces. A distributed line with
+    // neither spreads it over every character.
+    const from = Math.max(start, lastTab + 1);
+    const gaps: number[] = [];
+    for (let i = from; i < lastContent; i++) {
       const a = atoms[i]!;
-      if (a.kind === 'char' && a.space) spaces.push(i);
+      if (a.kind === 'char' && (a.space || isEastAsian(a.ch.codePointAt(0)!))) gaps.push(i);
     }
-    if (spaces.length > 0) {
-      const each = extra / spaces.length;
+    if (gaps.length === 0 && jc === 'distribute') {
+      for (let i = from; i < lastContent; i++) if (atoms[i]!.kind === 'char') gaps.push(i);
+    }
+    if (gaps.length > 0) {
+      const each = extra / gaps.length;
       let acc = 0;
-      let si = 0;
+      let gi = 0;
       for (let i = start; i < end; i++) {
         shift.set(i, acc);
-        if (si < spaces.length && spaces[si] === i) {
+        if (gaps[gi] === i) {
+          (atoms[i] as CharAtom).width += each;
           acc += each;
-          si++;
-        }
-      }
-      for (const i of spaces) {
-        const a = atoms[i] as CharAtom;
-        a.width += each;
-      }
-    } else if (jc === 'distribute') {
-      const chars: number[] = [];
-      for (let i = Math.max(start, lastTab + 1); i < lastContent; i++) if (atoms[i]!.kind === 'char') chars.push(i);
-      if (chars.length > 0) {
-        const each = extra / chars.length;
-        let acc = 0;
-        for (let i = start; i < end; i++) {
-          shift.set(i, acc);
-          if (chars.includes(i)) {
-            (atoms[i] as CharAtom).width += each;
-            acc += each;
-          }
+          gi++;
         }
       }
     }
