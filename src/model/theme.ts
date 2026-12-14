@@ -5,6 +5,8 @@ export interface ThemeFonts {
   latin?: string;
   eastAsia?: string;
   cs?: string;
+  /** Fonts for one script each (`<a:font script="Jpan">`), by script code: Jpan, Hans, Hant, Hang... */
+  scripts?: Record<string, string>;
 }
 
 export class Theme {
@@ -32,10 +34,17 @@ export class Theme {
     const fontScheme = firstChild(elementsNode, 'a:fontScheme');
     const readFonts = (node: XmlElement | undefined): ThemeFonts | undefined => {
       if (!node) return undefined;
+      const scripts: Record<string, string> = {};
+      for (const f of elements(node, 'a:font')) {
+        const script = attr(f, 'script');
+        const typeface = attr(f, 'typeface');
+        if (script && typeface) scripts[script] = typeface;
+      }
       return {
         latin: attr(firstChild(node, 'a:latin'), 'typeface') || undefined,
         eastAsia: attr(firstChild(node, 'a:ea'), 'typeface') || undefined,
         cs: attr(firstChild(node, 'a:cs'), 'typeface') || undefined,
+        scripts,
       };
     };
     theme.major = readFonts(firstChild(fontScheme, 'a:majorFont')) ?? theme.major;

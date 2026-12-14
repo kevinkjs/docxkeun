@@ -111,6 +111,34 @@ export function isEastAsian(cp: number): boolean {
   );
 }
 
+/**
+ * How wide CJK fonts draw a character, in em: 1 for East Asian wide and fullwidth characters
+ * (ideographs, kana, Hangul, CJK punctuation, fullwidth forms), 0.5 for halfwidth forms, and
+ * undefined for the rest. Used for characters no registered font has.
+ */
+export function eastAsianAdvance(cp: number): number | undefined {
+  if ((cp >= 0xff61 && cp <= 0xffdc) || (cp >= 0xffe8 && cp <= 0xffee)) return 0.5;
+  if (
+    (cp >= 0x1100 && cp <= 0x115f) || // Hangul leading consonants
+    (cp >= 0x2e80 && cp <= 0x303e) || // CJK radicals, ideographic description, CJK symbols and punctuation
+    (cp >= 0x3041 && cp <= 0x33ff) || // kana, Bopomofo, Hangul compatibility jamo, enclosed and compatibility CJK
+    (cp >= 0x3400 && cp <= 0x4dbf) ||
+    (cp >= 0x4e00 && cp <= 0x9fff) ||
+    (cp >= 0xa000 && cp <= 0xa4cf) || // Yi
+    (cp >= 0xa960 && cp <= 0xa97f) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe10 && cp <= 0xfe19) ||
+    (cp >= 0xfe30 && cp <= 0xfe6f) ||
+    (cp >= 0xff01 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x20000 && cp <= 0x3fffd)
+  ) {
+    return 1;
+  }
+  return undefined;
+}
+
 export function isComplexScript(cp: number): boolean {
   return (cp >= 0x0590 && cp <= 0x08ff) || (cp >= 0x0900 && cp <= 0x0dff) || (cp >= 0x0e00 && cp <= 0x0eff) || (cp >= 0xfb1d && cp <= 0xfdff) || (cp >= 0xfe70 && cp <= 0xfeff);
 }

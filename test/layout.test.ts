@@ -152,3 +152,17 @@ describe('layout', () => {
     expect(t.some((x) => /^\.+$/.test(x.text))).toBe(true);
   });
 });
+
+describe('characters no registered font has', () => {
+  // The bundled fonts have no Chinese, Japanese or Korean glyphs. The viewer draws those with a font
+  // installed on the system, a full em wide (half for halfwidth forms); measuring them as the missing-glyph
+  // box of the run's font (Carlito: 0.507 em) made them overlap.
+  it('measures CJK characters as wide as a CJK font draws them', async () => {
+    const { result } = await layout(p('股东名册あア，１한ｱA', '', '<w:rFonts w:eastAsia="Calibri"/>'));
+    const widths = new Map(texts(result.pages[0]!).flatMap((t) => t.chars.map((c, i) => [c, t.widths[i]!] as const)));
+    for (const c of '股东名册あア，１한') expect(widths.get(c), c).toBeCloseTo(11, 5);
+    expect(widths.get('ｱ')).toBeCloseTo(5.5, 5);
+    // Text the font has keeps its own width: Liberation Sans (for Arial) 'A' is 1366/2048 em.
+    expect(widths.get('A')).toBeCloseTo((1366 / 2048) * 11, 3);
+  });
+});

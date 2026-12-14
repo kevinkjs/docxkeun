@@ -1,5 +1,6 @@
 /** Font provider backed by registered font files (exact metrics; works in Node and browsers). */
 import type { FontRegistry, ResolvedFace } from '../fonts/registry.js';
+import { eastAsianAdvance } from './style.js';
 import type { FontProvider, LayoutFont } from './types.js';
 
 class SfntLayoutFont implements LayoutFont {
@@ -38,7 +39,11 @@ class SfntLayoutFont implements LayoutFont {
     let a = this.cache.get(cp);
     if (a === undefined) {
       const font = this.face.font;
-      a = font.advance(font.glyphId(cp)) / this.upem;
+      const glyph = font.glyphId(cp);
+      // No registered font has the character (forChar tried them all), so the viewer draws it with a
+      // font installed on the system: there CJK characters are an em wide, whatever this font's
+      // missing-glyph box measures.
+      a = (glyph === 0 ? eastAsianAdvance(cp) : undefined) ?? font.advance(glyph) / this.upem;
       this.cache.set(cp, a);
     }
     return a;

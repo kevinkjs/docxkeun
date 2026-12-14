@@ -12,6 +12,7 @@ import type { DocParagraph, Block, DrawingContent, Inline } from '../model/conte
 import type { DocxDocument } from '../model/document.js';
 import { attr, el, elements, ensureChild, findAll, firstChild, insertOrdered, NS, removeChildren, textContent, type XmlElement, type XmlNode } from '../xml/index.js';
 import { createList, listItems, type ListFormat, type ListItem } from './lists.js';
+import { eastAsianLanguage, fitEastAsianRun, hasEastAsianText } from './east-asian.js';
 import { buildTable, cleanCopy, columnWidths, markInserted, markRow, type CopyDropped, type CopyIds, type TableOptions } from './tables.js';
 import { cloneElement } from '../xml/index.js';
 import {
@@ -384,6 +385,13 @@ function newRun(text: string, template?: XmlElement, format?: TextFormat): XmlEl
   return run;
 }
 
+/** Where a new run goes, for `DocxEditor.textRun`. */
+interface EastAsianWhere {
+  index?: TreeIndex;
+  paragraphStyle?: string;
+  languageText?: string;
+}
+
 const BOOKMARK_NAME = /^[\p{L}_][\p{L}\p{N}_]{0,39}$/u;
 
 /** Run children that are objects: pictures, charts, shapes and text boxes (DrawingML, VML or with Word's old copy), and embedded OLE objects. */
@@ -557,6 +565,41 @@ export class DocxEditor {
     return new TreeIndex(this.root);
   }
 
+  /**
+   * A new run of text formatted like `template` (see `newRun`). Chinese, Japanese or Korean text also
+   * gets its language and a font for it (see east-asian.ts). `languageText` is everything being written
+   * when the run is one piece of it, so that a word of Chinese characters in Japanese text stays Japanese;
+   * `index` (holding `template`) or `paragraphStyle` say which paragraph style the run's fonts come through.
+   */
+  private textRun(text: string, template?: XmlElement, format?: TextFormat, where: EastAsianWhere = {}): XmlElement {
+    const run = newRun(text, template, format);
+    this.fitEastAsian(run, text, template, where);
+    return run;
+  }
+
+  /** Give `run`, holding `text` written over `template`, what East Asian text needs (see `textRun`); returns whether it changed. */
+  private fitEastAsian(run: XmlElement, text: string, template: XmlElement | undefined, where: EastAsianWhere): boolean {
+    if (!hasEastAsianText(text)) return false;
+    const language = this.eastAsianLanguageOf(where.languageText ?? text, template);
+    if (!language) return false;
+    const paragraph = template && where.index?.ancestor(template, 'w:p');
+    const paragraphStyle = where.paragraphStyle ?? attr(firstChild(firstChild(paragraph, 'w:pPr'), 'w:pStyle'), 'w:val');
+    return fitEastAsianRun(run, { styles: this.doc.styles, theme: this.doc.theme, paragraphStyle, language });
+  }
+
+  /**
+   * The language of East Asian text written over `template` (see `eastAsianLanguage`). For Chinese
+   * characters alone: the template's own East Asian language, else Japanese or Korean when the text
+   * around already has kana or Hangul, else Chinese.
+   */
+  private eastAsianLanguageOf(text: string, template?: XmlElement): string | undefined {
+    const current = attr(firstChild(firstChild(template, 'w:rPr'), 'w:lang'), 'w:eastAsia');
+    const fromScript = eastAsianLanguage(text, current);
+    if (fromScript !== 'zh-CN' || /^(ja|ko|zh)\b/i.test(current ?? '')) return fromScript;
+    const around = findAll(this.root, 'w:t').map(textContent).join('');
+    return eastAsianLanguage(text, /[\u3040-\u30ff]/.test(around) ? 'ja-JP' : /[\uac00-\ud7af]/.test(around) ? 'ko-KR' : undefined);
+  }
+
   private changed(part = this.part): void {
     this.doc.touch(part);
   }
@@ -723,7 +766,7 @@ export class DocxEditor {
       this.guard?.assert('edit', { start: at, end: at }, track ? { tracked: true } : undefined);
       const idx = this.index();
       this.dropStaleFallbacks([at.node], idx);
-      const run = newRun(text, idx.parentOf(at.node), format);
+      const run = this.textRun(text, idx.parentOf(at.node), format, { index: idx });
       const parent = idx.parentOf(edge.sdt);
       parent.children.splice(indexOfChild(parent, edge.sdt) + (edge.after ? 1 : 0), 0, this.placed(run, track));
       this.changed();
@@ -733,7 +776,15 @@ export class DocxEditor {
     const plain = !format && !/[\t\r\n]/.test(text);
     // Typing into existing text: change the text node itself instead of adding a run per keystroke
     // (when tracking, only inside the author's own insertion).
-    if (plain && at.node.name === 'w:t' && (!track || this.inOwnInsertion(this.index().parentOf(at.node), this.index()))) {
+    // East Asian text typed into a run formatted for Latin text needs a run of its own (see textRun).
+    const typedIndex = plain && at.node.name === 'w:t' && (track || hasEastAsianText(text)) ? this.index() : undefined;
+    const typedRun = typedIndex?.parentOf(at.node);
+    if (
+      plain &&
+      at.node.name === 'w:t' &&
+      (!track || this.inOwnInsertion(typedRun!, typedIndex!)) &&
+      !(typedRun && this.fitEastAsian(structuredClone(typedRun), text, typedRun, { index: typedIndex }))
+    ) {
       const current = textContent(at.node);
       const offset = Math.max(0, Math.min(at.offset, current.length));
       const value = current.slice(0, offset) + text + current.slice(offset);
@@ -751,6 +802,7 @@ export class DocxEditor {
       if (runPr) for (const n of ['w:ins', 'w:del', 'w:moveFrom', 'w:moveTo', 'w:rPrChange']) removeChildren(runPr, n);
       if (format) applyFormat(run, format);
       const pPr = firstChild(at.node, 'w:pPr');
+      this.fitEastAsian(run, text, undefined, { paragraphStyle: attr(firstChild(pPr, 'w:pStyle'), 'w:val') });
       at.node.children.splice(pPr ? at.node.children.indexOf(pPr) + 1 : 0, 0, this.placed(run, track));
       this.changed();
       return endOfRun(run, at.node);
@@ -759,7 +811,7 @@ export class DocxEditor {
     const template = index.parentOf(at.node);
     const { startMark, endMark } = isolate(index, { start: at, end: at });
     let idx = this.index();
-    const run = newRun(text, template, format);
+    const run = this.textRun(text, template, format, { index });
     replaceMark(idx, endMark, []);
     idx = this.index();
     if (track && !this.inOwnInsertion(template, index)) this.liftOutOfInsertion(startMark, idx);
@@ -930,7 +982,7 @@ export class DocxEditor {
     if (inTextBox(this.index(), at.node)) throw new EditError(SHAPE_IN_BOX);
     this.check('edit', { start: at, end: at });
     const { width, height, place } = checkShape(shape);
-    const graphic = shapeGraphic(shape, width, height, (text, format) => newRun(text, undefined, format));
+    const graphic = shapeGraphic(shape, width, height, (text, format) => this.textRun(text, undefined, format));
     const id = this.newDrawingId();
     this.declare('a', 'wps', 'mc');
     const name = `${SHAPE_NAMES[shape.shape]} ${id}`;
@@ -1497,7 +1549,7 @@ export class DocxEditor {
     const range = this.paragraphRange(paragraph);
     this.check('edit', range);
     const runs = elements(paragraph, 'w:r');
-    const run = newRun(text, runs[runs.length - 1], format);
+    const run = this.textRun(text, runs[runs.length - 1], format, { paragraphStyle: attr(firstChild(firstChild(paragraph, 'w:pPr'), 'w:pStyle'), 'w:val') });
     paragraph.children.push(this.placed(run, this.tracking()));
     this.changed();
     return run;
@@ -1547,12 +1599,13 @@ export class DocxEditor {
     const index = this.index();
     const template = index.parentOf(range.start.node);
     // Built before the cut, from the runs as they are now.
+    const languageText = typeof text === 'string' ? text : text.map((p) => p.text).join('');
     const runs =
       typeof text === 'string'
         ? text || format
-          ? [newRun(text, template, format)]
+          ? [this.textRun(text, template, format, { index })]
           : []
-        : text.filter((p) => p.text).map((p) => newRun(p.text, p.like ?? template, format || p.format ? { ...format, ...p.format } : undefined));
+        : text.filter((p) => p.text).map((p) => this.textRun(p.text, p.like ?? template, format || p.format ? { ...format, ...p.format } : undefined, { index, languageText }));
     const track = this.tracking();
     const keep: KeptObjects | undefined = options.keepObjects ? { runs: [], count: 0, nextId: track?.nextId ?? nextRevisionId(this.root) } : undefined;
     if (track) {
@@ -1658,9 +1711,9 @@ export class DocxEditor {
       const firstPara = firstChild(content, 'w:p');
       if (firstPara) {
         const pPr = firstChild(firstPara, 'w:pPr');
-        content.children = [el('w:p', {}, [...(pPr ? [pPr] : []), newRun(value, firstRun)])];
+        content.children = [el('w:p', {}, [...(pPr ? [pPr] : []), this.textRun(value, firstRun, undefined, { paragraphStyle: attr(firstChild(pPr, 'w:pStyle'), 'w:val') })])];
       } else {
-        content.children = [newRun(value, firstRun)];
+        content.children = [this.textRun(value, firstRun)];
       }
       // Placeholder text usually uses the "PlaceholderText" style; drop it from the new run.
       for (const run of findAll(content, 'w:r')) {
@@ -1765,7 +1818,7 @@ export class DocxEditor {
     this.check('edit', ref ? { start: { node: ref, offset: 0 }, end: { node: ref, offset: 0 } } : undefined);
     const pPr = options.style ? [el('w:pPr', {}, [el('w:pStyle', { 'w:val': options.style })])] : [];
     const track = this.tracking();
-    const para = el('w:p', {}, [...pPr, ...(text ? [this.placed(newRun(text, undefined, options.format), track)] : [])]);
+    const para = el('w:p', {}, [...pPr, ...(text ? [this.placed(this.textRun(text, undefined, options.format, { paragraphStyle: options.style }), track)] : [])]);
     if (track) markParagraph(para, 'ins', track.nextId(), track.who);
     const body = this.body;
     if (where === 'start') body.children.unshift(para);
@@ -1955,7 +2008,7 @@ export class DocxEditor {
         el('w:p', {}, [
           // Without a table style, cells get Table Grid's tight spacing.
           ...(style ? [] : [el('w:pPr', {}, [el('w:spacing', { 'w:before': '0', 'w:after': '0' })])]),
-          ...(text ? [newRun(text, undefined, header ? { bold: true } : undefined)] : []),
+          ...(text ? [this.textRun(text, undefined, header ? { bold: true } : undefined)] : []),
         ]),
     });
     if (track) markInserted(table, track.nextId, track.who, (p) => markParagraph(p, 'ins', track.nextId(), track.who));
@@ -2014,7 +2067,7 @@ export class DocxEditor {
         const runTemplate = findAll(p, 'w:r')[0];
         const text = texts[i] ?? '';
         const lines = text.split('\n');
-        const paragraphs = lines.map((line) => el('w:p', {}, [...(pPr ? [cloneElement(pPr)] : []), ...(line ? [newRun(line, runTemplate)] : [])]));
+        const paragraphs = lines.map((line) => el('w:p', {}, [...(pPr ? [cloneElement(pPr)] : []), ...(line ? [this.textRun(line, runTemplate, undefined, { paragraphStyle: attr(firstChild(pPr, 'w:pStyle'), 'w:val') })] : [])]));
         tc.children = [...(tcPr ? [tcPr] : []), ...paragraphs];
       });
       if (track) markInserted(row, track.nextId, track.who, (p) => markParagraph(p, 'ins', track.nextId(), track.who));
