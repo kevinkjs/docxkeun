@@ -54,7 +54,7 @@ importers:
         specifier: ^2.4.0
         version: 2.4.0
       docxkeun:
-        specifier: ^0.4.2
+        specifier: ^0.4.4
         version: link:../..
       docxkeun-fonts:
         specifier: ^0.1.1
