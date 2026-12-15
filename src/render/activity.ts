@@ -225,6 +225,7 @@ function still(prefix: string): string {
     `${prefix}.docxkeun-ai-edge{animation:none;box-shadow:0 0 0 1.5px color-mix(in srgb,var(--dk-ai-1) 70%,transparent),0 0 10px color-mix(in srgb,var(--dk-ai-1) 30%,transparent)}`,
     `${prefix}.docxkeun-ai-spot,${prefix}.docxkeun-ai-pulse,${prefix}.docxkeun-ai-intro{animation:none}`,
     `${prefix}.docxkeun-ai-sparkle{animation:none;opacity:.75}`,
+    `${prefix}.docxkeun-ai-pointer{animation:none}`,
   ].join('\n');
 }
 const CSS = `
@@ -274,6 +275,11 @@ const CSS = `
 .docxkeun-ai-spark{width:12px;height:12px;margin:-6px 0 0 -5px;color:var(--dk-ai-2);font:12px/12px system-ui,sans-serif;text-align:center;animation:docxkeun-ai-spark 1.4s ease-out both}
 @keyframes docxkeun-ai-spark{0%{transform:scale(0) rotate(-90deg);opacity:0}40%{transform:scale(1.5) rotate(0);opacity:1}to{transform:scale(1);opacity:.9}}
 .docxkeun-ai-map{position:sticky;top:0;float:right;width:8px;margin-right:2px;z-index:6;pointer-events:none}
+.docxkeun-ai-dock{position:sticky;top:0;height:0;z-index:7;pointer-events:none}
+.docxkeun-ai-pointer{position:absolute;top:12px;left:50%;transform:translateX(-50%);pointer-events:auto;cursor:pointer;border:0;margin:0;white-space:nowrap;font:600 12px/1.2 system-ui,sans-serif;color:var(--dk-ai-text);padding:6px 12px;border-radius:999px;background:linear-gradient(90deg,var(--dk-ai-1),var(--dk-ai-2));box-shadow:0 2px 8px rgba(0,0,0,.25);animation:docxkeun-ai-blink 1.4s ease-in-out infinite}
+.docxkeun-ai-pointer.below{transform:translate(-50%,-100%)}
+.docxkeun-ai-pointer:focus-visible{outline:2px solid var(--dk-ai-1);outline-offset:2px}
+@keyframes docxkeun-ai-blink{0%,100%{opacity:1}50%{opacity:.55}}
 .docxkeun-ai-map i{position:absolute;right:0;width:8px;height:4px;border-radius:2px;background:linear-gradient(90deg,var(--dk-ai-1),var(--dk-ai-2));pointer-events:auto;cursor:pointer;opacity:.85}
 .docxkeun-ai-map i:hover{opacity:1;height:6px}
 @keyframes docxkeun-ai-fade{0%,40%{opacity:1}to{opacity:0}}
@@ -568,6 +574,9 @@ export const DEFAULT_STAGES: Readonly<ActivityStages> = Object.freeze({
   finishGo: 'scroll',
 });
 
+/** Where a pointer sits: `write` follows the latest write; `up` and `down` point at the changes past each edge. */
+type PointerSlot = 'write' | 'up' | 'down';
+
 /** `current` with the valid values of `change` (unknown keys and invalid values are left out). */
 function mergeStages(current: ActivityStages, change: Partial<ActivityStages> | undefined): ActivityStages {
   const out = { ...current };
@@ -619,6 +628,9 @@ export class AiActivity {
   private motion: boolean;
   private keepMarks: boolean;
   private stageSet: ActivityStages;
+  /** The arrows on the edge of the view pointing at changes out of view (`write`: the latest write). */
+  private readonly dock: HTMLElement;
+  private readonly pointers = new Map<PointerSlot, { el: HTMLButtonElement; para: number }>();
 
   constructor(private readonly viewer: DocxViewer, options: ActivityOptions = {}) {
     ensureStyle();
@@ -633,6 +645,9 @@ export class AiActivity {
     this.map.className = 'docxkeun-ai-map';
     this.map.setAttribute('aria-hidden', 'true');
     root.prepend(this.map);
+    this.dock = document.createElement('div');
+    this.dock.className = 'docxkeun-ai-dock';
+    root.prepend(this.dock);
     this.layer = document.createElement('div');
     this.layer.className = 'docxkeun-ai-layer';
     root.appendChild(this.layer);
@@ -649,7 +664,10 @@ export class AiActivity {
     if (options.style !== undefined) this.style = options.style;
     // Positions depend on the layout and zoom: redraw what lasts.
     this.cleanup.push(viewer.on('layout', () => requestAnimationFrame(() => this.redraw())));
-    const onScroll = () => this.drawMap();
+    const onScroll = () => {
+      this.drawMap();
+      this.checkPointers();
+    };
     root.addEventListener('scroll', onScroll, { passive: true });
     this.cleanup.push(() => root.removeEventListener('scroll', onScroll));
   }
@@ -727,6 +745,7 @@ export class AiActivity {
     this.marks = [];
     for (const paint of [this.workPaint, this.markPaint, this.flashPaint]) paint.clear();
     this.caret.style.opacity = '0';
+    for (const slot of [...this.pointers.keys()]) this.point(slot);
     this.drawMap();
   }
 
@@ -947,7 +966,7 @@ export class AiActivity {
     const shown = mode === 'read' ? (paras.length ? st.read : st.start) : st.write;
     this.working = { paras, mode, ...(options.label ? { label: options.label } : {}), ...(shown ? {} : { quiet: true }) };
     clearTimeout(this.hideTimer);
-    this.drawWorking(shown && (options.scroll ?? true));
+    this.drawWorking(shown && (options.scroll ?? true), shown);
     if (!paras.length && mode === 'read' && shown) this.scan();
   }
 
@@ -956,10 +975,7 @@ export class AiActivity {
     if (!this.on) return;
     this.working = undefined;
     this.clearWorking();
-    this.caret.classList.remove('working');
-    this.label.textContent = this.name;
-    clearTimeout(this.hideTimer);
-    this.hideTimer = setTimeout(() => (this.caret.style.opacity = '0'), 2500);
+    this.settleCaret(0);
   }
 
   private clearWorking(): void {
@@ -968,7 +984,11 @@ export class AiActivity {
     this.workPaint.clear();
   }
 
-  private drawWorking(scroll: boolean): void {
+  /**
+   * Draw what the AI is working on. `scroll`: bring it into view (a write may point at it instead,
+   * see `writeGo`); `point`: a write out of view may get the pointer even when the view mustn't move.
+   */
+  private drawWorking(scroll: boolean, point = scroll): void {
     this.pass(() => {
       this.clearWorking();
       const w = this.working;
@@ -982,7 +1002,9 @@ export class AiActivity {
       this.label.textContent = this.workingText(w);
       if (first) {
         this.moveCaret(first.page, first.x, first.y, first.h, true);
-        if (scroll) this.ensureVisible(first);
+        if (w.mode === 'edit' && this.stageSet.writeGo === 'blink') {
+          if (point) this.pointAtWrite(w.paras[0]! - 1);
+        } else if (scroll) this.ensureVisible(first);
       } else if (w.mode === 'read') this.parkCaret();
     });
   }
@@ -1056,12 +1078,18 @@ export class AiActivity {
     this.caret.classList.toggle('working', working);
   }
 
-  /** The AI is no longer working: its caret shows its name, then fades `after` ms later plus 2.5 s. */
+  /**
+   * The AI is no longer working: its caret shows its name, then fades `after` ms later plus 2.5 s,
+   * and the pointer to where it was writing goes with it.
+   */
   private settleCaret(after: number): void {
     this.caret.classList.remove('working');
     this.label.textContent = this.name;
     clearTimeout(this.hideTimer);
-    this.hideTimer = setTimeout(() => (this.caret.style.opacity = '0'), after + 2500);
+    this.hideTimer = setTimeout(() => {
+      this.caret.style.opacity = '0';
+      this.point('write');
+    }, after + 2500);
   }
 
   /** The caret near the top of the view (reading the whole document). */
@@ -1075,6 +1103,128 @@ export class AiActivity {
     const el = this.viewer.pageElement(page.index)!;
     const y = Math.max(page.content.y, (root.scrollTop - el.offsetTop) / this.viewer.scale + 24);
     this.moveCaret(page, page.content.x, y, 14, true);
+  }
+
+  // ---- where things are ----
+
+  /** The page under the middle of the view (from 0). */
+  private pageInView(): number {
+    const root = this.viewer.root;
+    const mid = root.scrollTop + root.clientHeight / 2;
+    let best = 0;
+    let bestDist = Infinity;
+    for (const page of this.viewer.layout?.pages ?? []) {
+      const top = this.at(page.index, 0, 0)?.top;
+      if (top === undefined) continue;
+      const bottom = top + page.height * this.viewer.scale;
+      const dist = mid < top ? top - mid : mid > bottom ? mid - bottom : 0;
+      if (dist < bestDist) [best, bestDist] = [page.index, dist];
+    }
+    return best;
+  }
+
+  /**
+   * Paragraphs (from 0) in the order they are written: top to bottom, or the page in view first, then
+   * the pages nearest to it (the one below before the one above), top to bottom on each.
+   */
+  private orderParas(paras: number[], order: 'top' | 'page'): number[] {
+    const sorted = [...paras].sort((a, b) => a - b);
+    if (order === 'top') return sorted;
+    const all = this.paragraphs();
+    const here = this.pageInView();
+    const rank = (n: number): number => {
+      const el = all[n]?.el;
+      const page = el ? this.lineRects(el)[0]?.page.index : undefined;
+      if (page === undefined) return Infinity;
+      const d = page - here;
+      return d >= 0 ? 2 * d : 1 - 2 * d;
+    };
+    const ranks = new Map(sorted.map((n) => [n, rank(n)]));
+    return sorted.sort((a, b) => ranks.get(a)! - ranks.get(b)! || a - b);
+  }
+
+  /** Whether paragraph `para` (from 0) is above, below or in the view; undefined when it isn't laid out. */
+  private side(para: number): 'above' | 'below' | 'in' | undefined {
+    const el = this.paragraphs()[para]?.el;
+    const r = el ? this.lineRects(el)[0] : undefined;
+    const p = r && this.at(r.page.index, r.x, r.y);
+    if (!r || !p) return undefined;
+    const root = this.viewer.root;
+    if (p.top < root.scrollTop) return 'above';
+    if (p.top + r.h * this.viewer.scale > root.scrollTop + root.clientHeight) return 'below';
+    return 'in';
+  }
+
+  /** Scroll paragraph `para` (from 0) to a third of the way down the view. */
+  private goTo(para: number): void {
+    const el = this.paragraphs()[para]?.el;
+    const r = el ? this.lineRects(el)[0] : undefined;
+    const p = r && this.at(r.page.index, r.x, r.y);
+    if (!p) return;
+    const root = this.viewer.root;
+    root.scrollTo({ top: Math.max(0, p.top - root.clientHeight / 3), behavior: reducedMotion() ? 'auto' : 'smooth' });
+  }
+
+  /** Point at the paragraph being written (from 0) from the edge of the view, unless it's in view. */
+  private pointAtWrite(para: number): void {
+    const side = this.side(para);
+    if (side !== 'above' && side !== 'below') return this.point('write');
+    const el = this.paragraphs()[para]!.el;
+    const page = this.lineRects(el)[0]!.page.index + 1;
+    this.point('write', para, `${side === 'above' ? '↑' : '↓'} ${this.name} is writing · page ${page}`, side);
+  }
+
+  /**
+   * Show the pointer in `slot` toward paragraph `para` (from 0) on the top (`above`) or bottom edge;
+   * without `para`, remove it. A click scrolls there; scrolling it into view removes it.
+   */
+  private point(slot: PointerSlot, para?: number, text = '', side: 'above' | 'below' = 'below'): void {
+    const old = this.pointers.get(slot);
+    if (para === undefined) {
+      old?.el.remove();
+      this.pointers.delete(slot);
+      return;
+    }
+    const el = old?.el ?? document.createElement('button');
+    if (!old) {
+      el.type = 'button';
+      el.className = 'docxkeun-ai-pointer';
+      el.addEventListener('click', () => {
+        const at = this.pointers.get(slot);
+        this.point(slot);
+        if (at) this.pass(() => this.goTo(at.para));
+      });
+      this.dock.appendChild(el);
+    }
+    el.textContent = text;
+    el.classList.toggle('below', side === 'below');
+    el.style.top = side === 'below' ? `${this.viewer.root.clientHeight - 12}px` : '';
+    this.pointers.set(slot, { el, para });
+  }
+
+  /** Remove the pointers whose paragraph is now in view, and keep the bottom ones on the bottom edge. */
+  private checkPointers(): void {
+    if (!this.pointers.size) return;
+    this.pass(() => {
+      for (const [slot, { el, para }] of [...this.pointers]) {
+        const side = this.side(para);
+        if (side !== 'above' && side !== 'below') this.point(slot);
+        else if (el.classList.contains('below')) el.style.top = `${this.viewer.root.clientHeight - 12}px`;
+      }
+    });
+  }
+
+  /** The pointers after a change: each follows its paragraph, and goes with it when it was deleted. */
+  private followPointers(diff: ParagraphDiff): void {
+    if (!this.pointers.size) return;
+    const moved = new Map<number, number>();
+    for (const [o, n] of diff.same) moved.set(o, n);
+    for (const c of diff.changes) if (c.from !== undefined) moved.set(c.from, c.para);
+    for (const [slot, ptr] of [...this.pointers]) {
+      const to = moved.get(ptr.para);
+      if (to === undefined) this.point(slot);
+      else ptr.para = to;
+    }
   }
 
   private scan(): void {
@@ -1131,6 +1281,7 @@ export class AiActivity {
       this.clearWorking();
       // The marks of earlier changes stay (following their paragraphs); this change's join them.
       this.marks = this.mergeMarks(diff, after);
+      this.followPointers(diff);
       this.drawMarks(new Set(diff.changes.map((c) => c.para)));
       // Writing off: the change just appears (with its mark); the view stays where it is.
       if (!this.stageSet.write) {
@@ -1142,9 +1293,11 @@ export class AiActivity {
       const glow = !(OWN_MARK.has(this.aiStyle) && this.keepMarks) && this.aiStyle !== 'words';
       if (this.aiStyle === 'words' && !this.keepMarks) this.flash(diff, paras);
 
-      // Ink in the new text, line after line, as if written (about 2.5 s at most).
+      // Ink in the new text, line after line, as if written (about 2.5 s at most), in the order chosen.
+      const byPara = new Map(diff.changes.map((c) => [c.para, c]));
+      const ordered = this.orderParas([...byPara.keys()], this.stageSet.writeOrder).map((n) => byPara.get(n)!);
       const pieces: Array<{ r: { page: Page } & Rect; para: number }> = [];
-      for (const c of diff.changes) {
+      for (const c of ordered) {
         const para = paras[c.para];
         if (!para) continue;
         for (const [from, to] of c.ranges) for (const r of this.charRects(para, from, to)) pieces.push({ r, para: c.para });
@@ -1185,12 +1338,13 @@ export class AiActivity {
         }
       }
       // The caret ends after the last change, then fades.
-      const lastChange = diff.changes[diff.changes.length - 1];
+      const lastChange = ordered[ordered.length - 1];
       const end = lastChange ? (lastChange.ranges.length ? this.charRects(paras[lastChange.para]!, lastChange.ranges[lastChange.ranges.length - 1]![0], lastChange.ranges[lastChange.ranges.length - 1]![1]).pop() : this.lineRects(paras[lastChange.para]!.el).pop()) : undefined;
       if (end) {
         setTimeout(() => this.moveCaret(end.page, end.x + end.w, end.y, end.h, false), Math.min(t, 2400));
-        if (options.scroll ?? true) {
-          const firstChange = diff.changes[0];
+        const firstChange = ordered[0];
+        if (firstChange && this.stageSet.writeGo === 'blink') this.pointAtWrite(firstChange.para);
+        else if (options.scroll ?? true) {
           const first = firstChange ? this.lineRects(paras[firstChange.para]!.el)[0] : undefined;
           if (first) this.ensureVisible(first);
         }
@@ -1393,5 +1547,6 @@ export class AiActivity {
     for (const paint of [this.workPaint, this.markPaint, this.flashPaint]) paint.remove();
     this.layer.remove();
     this.map.remove();
+    this.dock.remove();
   }
 }

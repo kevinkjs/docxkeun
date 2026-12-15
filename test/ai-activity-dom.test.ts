@@ -97,19 +97,51 @@ describe('AI activity: name and colours', () => {
  * A real document with a hand-made layout (the font files can't be read here): one line per
  * paragraph, 10 points apart, and a text item per line so word-level marks have positions.
  */
-async function laidOut(texts: string[], setup?: (editor: DocxEditor) => Promise<void>, body = texts.map((t) => p(t)).join('')) {
+/**
+ * A real document with a hand-made layout: one 14-point line per paragraph, 20 points apart, `perPage`
+ * paragraphs to a page (all on one by default). Pages sit 800 px apart in the view; `view()` sets
+ * where the view is scrolled to and how tall it is.
+ */
+async function laidOut(texts: string[], setup?: (editor: DocxEditor) => Promise<void>, body = texts.map((t) => p(t)).join(''), options: { perPage?: number } = {}) {
   const doc = await DocxDocument.open(await buildDocx({ body }));
   if (setup) await setup(new DocxEditor(doc));
   const root = document.createElement('div');
   root.className = 'docxkeun-viewer';
   document.body.appendChild(root);
-  const pageEl = document.createElement('div');
-  root.appendChild(pageEl);
+  const pageEls: HTMLElement[] = [];
+  const pageEl = (k: number) => {
+    while (pageEls.length <= k) {
+      const el = document.createElement('div');
+      const at = pageEls.length * 800;
+      Object.defineProperties(el, { offsetTop: { get: () => at, configurable: true }, offsetLeft: { get: () => 0, configurable: true }, offsetHeight: { get: () => 792 }, offsetWidth: { get: () => 612 } });
+      root.appendChild(el);
+      pageEls.push(el);
+    }
+    return pageEls[k]!;
+  };
+  const scrolled = { top: 0, height: 0 };
+  Object.defineProperties(root, {
+    scrollTop: { get: () => scrolled.top, set: (v: number) => (scrolled.top = v), configurable: true },
+    clientHeight: { get: () => scrolled.height, configurable: true },
+  });
+  const view = (top: number, height = 600) => {
+    scrolled.top = top;
+    scrolled.height = height;
+  };
+  const perPage = options.perPage ?? Infinity;
   const layout = { pages: [] as Page[] };
   const relayout = () => {
     const paras = paragraphsOf(doc.body().blocks);
-    const page = { index: 0, width: 612, height: 792, content: { x: 72, y: 72, w: 468, h: 648 }, lines: [], items: [] } as unknown as Page & { lines: unknown[]; items: unknown[] };
-    paras.forEach((para, i) => {
+    const pages: Array<Page & { lines: unknown[]; items: unknown[] }> = [];
+    const pageFor = (k: number) => {
+      while (pages.length <= k) pages.push({ index: pages.length, width: 612, height: 792, content: { x: 72, y: 72, w: 468, h: 648 }, lines: [], items: [] } as unknown as Page & { lines: unknown[]; items: unknown[] });
+      pageEl(k);
+      return pages[k]!;
+    };
+    pageFor(0);
+    paras.forEach((para, n) => {
+      const page = pageFor(Math.floor(n / perPage));
+      const i = perPage === Infinity ? n : n % perPage;
       const y = 72 + i * 20;
       page.lines.push({ paragraph: para.el, x: 72, y, w: 400, h: 14 });
       for (const seg of paragraphText(para).segments) {
@@ -126,7 +158,7 @@ async function laidOut(texts: string[], setup?: (editor: DocxEditor) => Promise<
         });
       }
     });
-    layout.pages = [page];
+    layout.pages = pages;
   };
   relayout();
   const viewer = {
@@ -138,11 +170,22 @@ async function laidOut(texts: string[], setup?: (editor: DocxEditor) => Promise<
     get layout() {
       return layout;
     },
-    pageElement: (i: number) => (i === 0 ? pageEl : undefined),
+    pageElement: (i: number) => (i < layout.pages.length ? pageEls[i] : undefined),
     on: () => () => {},
   } as unknown as DocxViewer;
-  return { doc, root, viewer, relayout };
+  return { doc, root, viewer, relayout, view };
 }
+
+/** The pages (from 0) the new text inks in on, in the order it does. */
+function inkPages(root: HTMLElement): number[] {
+  const inks = [...root.querySelectorAll<HTMLElement>('.docxkeun-ai-ink')].map((el) => ({ page: Math.floor(parseFloat(el.style.top) / 800), t: parseFloat(el.style.getPropertyValue('--t')) }));
+  const order: number[] = [];
+  for (const { page } of inks.sort((a, b) => a.t - b.t)) if (order[order.length - 1] !== page) order.push(page);
+  return order;
+}
+
+const SIX = ['Alpha one.', 'Alpha two.', 'Beta one.', 'Beta two.', 'Gamma one.', 'Gamma two.'];
+const pointers = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>('.docxkeun-ai-pointer')];
 
 const CLASSES: Record<ActivityStyle, string> = {
   highlight: 'docxkeun-ai-shimmer',
@@ -239,6 +282,110 @@ describe('AI activity: stages', () => {
     for (const cls of ['docxkeun-ai-ink', 'docxkeun-ai-glow', 'docxkeun-ai-pen', 'docxkeun-ai-ghost', 'docxkeun-ai-cut']) expect(count(t.root, cls), cls).toBe(0);
     expect(count(t.root, 'docxkeun-ai-mark-tint')).toBe(1);
     expect(scrollTo).not.toHaveBeenCalled();
+  });
+});
+
+describe('AI activity: where writing goes', () => {
+  it('writes the page in view first when asked, then the nearest pages', async () => {
+    for (const [writeOrder, expected] of [['page', [1, 2, 0]], ['top', [0, 1, 2]]] as const) {
+      const t = await laidOut(SIX, undefined, undefined, { perPage: 2 });
+      t.view(800);
+      const activity = new AiActivity(t.viewer, { stages: { writeOrder } });
+      const before = activity.snapshot();
+      new DocxEditor(t.doc).replaceAll(/ one\./g, ' changed.');
+      t.relayout();
+      await activity.reveal(before, { scroll: false });
+      expect(inkPages(t.root), writeOrder).toEqual(expected);
+    }
+  });
+
+  it('points at a change out of view instead of scrolling, and goes there on click', async () => {
+    const t = await laidOut(SIX, undefined, undefined, { perPage: 2 });
+    t.view(0);
+    const scrollTo = vi.fn();
+    t.root.scrollTo = scrollTo as never;
+    const activity = new AiActivity(t.viewer, { stages: { writeGo: 'blink' } });
+    activity.work([5]);
+    expect(pointers(t.root).map((el) => el.textContent)).toEqual(['↓ Claude is writing · page 3']);
+    const before = activity.snapshot();
+    new DocxEditor(t.doc).replaceAll('Gamma one', 'Gamma changed');
+    t.relayout();
+    await activity.reveal(before);
+    expect(scrollTo).not.toHaveBeenCalled();
+    const [pointer, ...more] = pointers(t.root);
+    expect(more).toEqual([]);
+    expect(pointer!.textContent).toBe('↓ Claude is writing · page 3');
+    pointer!.click();
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+    expect(pointers(t.root)).toEqual([]);
+  });
+
+  it('points up at a change above the view', async () => {
+    const t = await laidOut(SIX, undefined, undefined, { perPage: 2 });
+    t.view(1600);
+    const activity = new AiActivity(t.viewer, { stages: { writeGo: 'blink' } });
+    const before = activity.snapshot();
+    new DocxEditor(t.doc).replaceAll('Alpha one', 'Alpha changed');
+    t.relayout();
+    await activity.reveal(before);
+    expect(pointers(t.root).map((el) => el.textContent)).toEqual(['↑ Claude is writing · page 1']);
+  });
+
+  it('shows no pointer for a change in view, and hides it once the change is scrolled to', async () => {
+    const t = await laidOut(SIX, undefined, undefined, { perPage: 2 });
+    t.view(0);
+    t.root.scrollTo = vi.fn() as never;
+    const activity = new AiActivity(t.viewer, { stages: { writeGo: 'blink' } });
+    let before = activity.snapshot();
+    new DocxEditor(t.doc).replaceAll('Alpha one', 'Alpha changed');
+    t.relayout();
+    await activity.reveal(before);
+    expect(pointers(t.root)).toEqual([]);
+    before = activity.snapshot();
+    new DocxEditor(t.doc).replaceAll('Gamma one', 'Gamma changed');
+    t.relayout();
+    await activity.reveal(before);
+    expect(pointers(t.root).length).toBe(1);
+    t.view(1600);
+    t.root.dispatchEvent(new Event('scroll'));
+    expect(pointers(t.root)).toEqual([]);
+  });
+
+  it('takes the writing pointer away when the writing ends, or the effects are switched off', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const t = await laidOut(SIX, undefined, undefined, { perPage: 2 });
+      t.view(0);
+      const activity = new AiActivity(t.viewer, { stages: { writeGo: 'blink' } });
+      activity.work([5]);
+      expect(pointers(t.root).length).toBe(1);
+      activity.idle();
+      vi.advanceTimersByTime(5000);
+      expect(pointers(t.root)).toEqual([]);
+      activity.work([5]);
+      expect(pointers(t.root).length).toBe(1);
+      activity.enabled = false;
+      expect(pointers(t.root)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops the pointer when a later change deletes its paragraph', async () => {
+    const t = await laidOut(SIX, undefined, undefined, { perPage: 2 });
+    t.view(0);
+    const activity = new AiActivity(t.viewer, { stages: { writeGo: 'blink' } });
+    let before = activity.snapshot();
+    new DocxEditor(t.doc).replaceAll('Gamma one', 'Gamma changed');
+    t.relayout();
+    await activity.reveal(before);
+    expect(pointers(t.root).length).toBe(1);
+    before = activity.snapshot();
+    const editor = new DocxEditor(t.doc);
+    editor.deleteParagraph(paragraphsOf(t.doc.body().blocks)[4]!.el);
+    t.relayout();
+    await activity.reveal(before);
+    expect(pointers(t.root)).toEqual([]);
   });
 });
 
