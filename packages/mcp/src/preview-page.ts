@@ -36,6 +36,15 @@ export const PREVIEW_HTML: string = `<!doctype html>
   .change { background: var(--text); color: #fff; padding: 10px 14px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0, 0, 0, .25); white-space: pre-wrap; animation: in .2s ease-out; }
   .change small { display: block; color: #bdc1c6; margin-bottom: 2px; }
   @keyframes in { from { opacity: 0; transform: translateY(8px); } }
+  dialog { border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; width: min(430px, calc(100vw - 32px)); box-shadow: 0 8px 32px rgba(0, 0, 0, .2); }
+  dialog::backdrop { background: rgba(32, 33, 36, .45); }
+  dialog h2 { font-size: 16px; margin: 0 0 12px; }
+  dialog label.check { display: flex; color: var(--text); margin: 0 0 6px; }
+  .stage-options { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 0 0 8px 22px; }
+  .stage-options label { flex-direction: column; align-items: flex-start; font-size: 12.5px; }
+  .stage-options select:disabled { opacity: .55; }
+  dialog .note { color: var(--muted); font-size: 12.5px; margin: 0 0 10px; min-height: 1.3em; }
+  dialog .actions { display: flex; justify-content: flex-end; gap: 8px; }
 </style>
 <script type="module" src="./preview.js"></script>
 </head>
@@ -48,6 +57,7 @@ export const PREVIEW_HTML: string = `<!doctype html>
   <label title="How the AI's work shows: shimmer, caret and change marks">AI effects <select id="effects"><option value="animated">Animated</option><option value="still">Still</option><option value="off">Off</option></select></label>
   <label title="How the paragraph the AI is changing looks">Style <select id="aiStyle"></select></label>
   <label title="Keep a mark on what the AI changed until its next change"><input type="checkbox" id="aiMarks" checked> Marks</label>
+  <button id="stages" type="button" title="Which stages of the AI's work show, and how">Stages…</button>
   <label title="Show tracked changes as Word's All Markup does: insertions underlined, deletions struck through. Off: as if accepted"><input type="checkbox" id="changes" checked> Tracked changes</label>
   <span class="zoom"><button id="zoomOut" aria-label="Zoom out">−</button><span id="zoom">100%</span><button id="zoomIn" aria-label="Zoom in">+</button><button id="fit" aria-pressed="true">Fit width</button></span>
   <span id="sel" hidden title="The AI can read this selection with get_selection"><span></span></span>
@@ -58,12 +68,32 @@ export const PREVIEW_HTML: string = `<!doctype html>
   <div id="message" hidden></div>
 </main>
 <div id="feed" aria-live="polite"></div>
+<dialog id="stagesDialog" aria-labelledby="stagesTitle">
+  <form method="dialog">
+    <h2 id="stagesTitle">What shows while the AI works</h2>
+    <label class="check"><input id="stStart" type="checkbox"> Start: a scan line when it reads the whole document</label>
+    <label class="check"><input id="stRead" type="checkbox"> Reading: a shimmer on the paragraphs it reads</label>
+    <label class="check"><input id="stWrite" type="checkbox"> Writing: its changes ink in</label>
+    <div class="stage-options">
+      <label>At once <select id="stAtOnce"><option value="1">1 paragraph</option><option value="2">2 paragraphs</option><option value="3">3 paragraphs</option><option value="all">Everything</option></select></label>
+      <label>Order <select id="stOrder"><option value="top">Top to bottom</option><option value="page">This page first</option></select></label>
+      <label>Out of view <select id="stGo"><option value="scroll">Scroll to it</option><option value="blink">Point with an arrow</option></select></label>
+    </div>
+    <p id="stAtOnceNote" class="note"></p>
+    <label class="check"><input id="stFinish" type="checkbox"> Finishing: what it changed glows once it has been quiet for 4 seconds</label>
+    <div class="stage-options">
+      <label>Then <select id="stFinishGo"><option value="scroll">Scroll to the first change</option><option value="blink">Point at changes out of view</option></select></label>
+    </div>
+    <p class="note">With "Follow changes" off the view stays put; arrows still point at changes out of view.</p>
+    <div class="actions"><button type="button" id="stagesReset">Reset</button><button>Done</button></div>
+  </form>
+</dialog>
 </body>
 </html>
 `;
 
 export const PREVIEW_SCRIPT: string = `import { FontRegistry, loadBundledFonts } from './lib/index.js';
-import { ACTIVITY_STYLES, DocxViewer } from './lib/render/index.js';
+import { ACTIVITY_STYLES, DEFAULT_STAGES, DocxViewer } from './lib/render/index.js';
 
 const $ = (id) => document.getElementById(id);
 const picker = $('doc');
@@ -141,6 +171,63 @@ aiMarks.addEventListener('change', () => {
     localStorage.setItem('docxkeun-ai-marks', aiMarks.checked ? 'on' : 'off');
   } catch {}
 });
+
+// Which stages of the AI's work show, and how; remembered in this browser.
+const stageChecks = { start: $('stStart'), read: $('stRead'), write: $('stWrite'), finish: $('stFinish') };
+const stageChoices = { writeAtOnce: $('stAtOnce'), writeOrder: $('stOrder'), writeGo: $('stGo'), finishGo: $('stFinishGo') };
+function fillStages() {
+  const st = viewer.activity.stages;
+  for (const [key, input] of Object.entries(stageChecks)) input.checked = st[key];
+  for (const [key, select] of Object.entries(stageChoices)) select.value = String(st[key]);
+  for (const select of [stageChoices.writeAtOnce, stageChoices.writeOrder, stageChoices.writeGo]) select.disabled = !st.write;
+  stageChoices.finishGo.disabled = !st.finish;
+  $('stAtOnceNote').textContent = !st.write
+    ? 'Changes appear as they land, with their marks.'
+    : st.writeAtOnce === 'all'
+      ? 'Each change inks in within a few seconds.'
+      : 'Changes type in at reading pace; the page may run up to 10 seconds behind the AI.';
+}
+try {
+  const saved = JSON.parse(localStorage.getItem('docxkeun-ai-stages') ?? 'null');
+  // The viewer keeps what it doesn't recognise as it was.
+  if (saved && typeof saved === 'object') viewer.activity.stages = saved;
+} catch {}
+for (const el of [...Object.values(stageChecks), ...Object.values(stageChoices)]) {
+  el.addEventListener('change', () => {
+    const stages = {};
+    for (const [key, input] of Object.entries(stageChecks)) stages[key] = input.checked;
+    for (const [key, select] of Object.entries(stageChoices)) stages[key] = key === 'writeAtOnce' && select.value !== 'all' ? Number(select.value) : select.value;
+    viewer.activity.stages = stages;
+    fillStages();
+    try {
+      localStorage.setItem('docxkeun-ai-stages', JSON.stringify(viewer.activity.stages));
+    } catch {}
+  });
+}
+$('stagesReset').addEventListener('click', () => {
+  viewer.activity.stages = DEFAULT_STAGES;
+  fillStages();
+  try {
+    localStorage.removeItem('docxkeun-ai-stages');
+  } catch {}
+});
+$('stages').addEventListener('click', () => {
+  fillStages();
+  $('stagesDialog').showModal();
+});
+
+// The server never hears that the AI's reply ended: once the AI has changed the document shown,
+// 4 seconds without its work or changes count as the end (for the finishing glow).
+let quiet;
+let changedSinceFinish = false;
+function restartQuiet() {
+  clearTimeout(quiet);
+  if (!changedSinceFinish) return;
+  quiet = setTimeout(() => {
+    changedSinceFinish = false;
+    viewer.activity.finish({ scroll: follow.checked });
+  }, 4000);
+}
 
 // Tracked changes: shown as in Word's All Markup, or as if accepted; remembered in this browser.
 const changes = $('changes');
@@ -332,6 +419,7 @@ events.onmessage = (e) => {
     viewer.activity.work(paragraphsOf(event), { mode: event.mode, label: event.label, scroll: follow.checked });
     // Reads change nothing: the shimmer ends by itself.
     if (event.mode === 'read') setTimeout(() => viewer.activity.idle(), 1600);
+    restartQuiet();
     return;
   }
   if (event.type !== 'changed') return;
@@ -339,6 +427,10 @@ events.onmessage = (e) => {
   if (event.path === current || (follow.checked && event.message)) {
     show(event.path, event);
     note(event.path, text);
+    if (event.message) {
+      changedSinceFinish = true;
+      restartQuiet();
+    }
   } else if (event.message) {
     note(event.path, text);
   }

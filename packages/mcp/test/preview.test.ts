@@ -101,6 +101,17 @@ describe('live preview server', () => {
     expect(PREVIEW_SCRIPT).toMatch(/setTimeout\(applyFit, 50\)/);
   });
 
+  it("lets the page choose the stages of the AI's work, and ends a reply after 4 quiet seconds", async () => {
+    const { url } = await start();
+    const html = await (await fetch(url)).text();
+    expect(html).toContain('<button id="stages"');
+    for (const id of ['stagesDialog', 'stStart', 'stRead', 'stWrite', 'stAtOnce', 'stOrder', 'stGo', 'stFinish', 'stFinishGo', 'stagesReset']) expect(html).toContain(`id="${id}"`);
+    expect(PREVIEW_SCRIPT).toContain("import { ACTIVITY_STYLES, DEFAULT_STAGES, DocxViewer } from './lib/render/index.js';");
+    expect(PREVIEW_SCRIPT).toContain("localStorage.getItem('docxkeun-ai-stages')");
+    // The server never hears that the AI's reply ended: a quiet spell after a change counts as the end.
+    expect(PREVIEW_SCRIPT).toMatch(/setTimeout\(\(\) => \{[^}]*viewer\.activity\.finish\(\{ scroll: follow\.checked \}\);?\s*\}, 4000\)/);
+  });
+
   it("gives the page the AI's name and colours, escaped", async () => {
     const { url } = await start({ port: 0, watch: false, ai: { name: 'Ada "the" <AI> $& co', color: ['#0b57d0', 'rgb(52, 168, 83)'] } });
     const html = await (await fetch(url)).text();
