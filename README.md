@@ -139,6 +139,22 @@ Effect styles: `aiActivity: { style: 'words' }` (or `viewer.activity.style = 'wo
 
 Marks build up over a run of changes, each following its paragraph as others are added or removed (a paragraph changed twice is marked against its text before the first change), until `viewer.activity.clearMarks()`: the chat app clears them when you send a new message, the live preview when you open another document. `marks: false` (or `viewer.activity.marksShown = false`) leaves nothing behind. The change map on the right edge jumps to each change, and its ticks show the text from before.
 
+Stages: `aiActivity: { stages: { writeAtOnce: 1, writeGo: 'blink', finish: true } }` (or `viewer.activity.stages = { … }` at run time, which keeps the settings you leave out) chooses what shows at each stage of the AI's work. `DEFAULT_STAGES` is today's look:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `start` | `true` | the scan line when the AI reads the whole document |
+| `read` | `true` | the shimmer on the paragraphs it reads (off: only the caret says "Claude is reading…") |
+| `write` | `true` | the shimmer where it is about to write, and the new text inking in (off: changes appear with their marks) |
+| `writeAtOnce` | `'all'` | `'all'`: the whole change inks in within a few seconds. `1`, `2`, `3`…: that many paragraphs at a time at reading pace (40 characters a second), the rest waiting under a soft shimmer |
+| `writeOrder` | `'top'` | which paragraphs are written first: top to bottom, or `'page'`, the page in view first |
+| `writeGo` | `'scroll'` | a change out of view: scroll to it, or `'blink'` an arrow on the edge of the view ("↓ Claude is writing · page 7"; click to go) |
+| `writeMaxLag` | `10` | seconds the paced writing may run behind the AI before it speeds up |
+| `finish` | `false` | when the reply ends, everything it changed glows once |
+| `finishGo` | `'scroll'` | then: scroll to the first change, or `'blink'` arrows toward the changes out of view ("↓ 2 changes below") |
+
+The viewer can't tell when the AI's reply ends, so call `viewer.activity.finish()` then (`{ scroll: false }` keeps the view where it is). It waits for writes still to show; a new `work()` or `clearMarks()` cancels it. Arrows go once their change comes into view, or when a jump passes it. Off and Still stay above all of this: with `enabled: false` nothing shows, and without motion changes show at once and arrows don't pulse.
+
 ### Viewer UI
 
 Four optional parts share one look and one frame: a toolbar, a navigation panel, a comment column and a right-click menu. With none enabled the viewer's DOM is unchanged.

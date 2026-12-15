@@ -2,6 +2,22 @@
 
 All notable changes to docxkeun and docxkeun-fonts. Versions follow [semantic versioning](https://semver.org); while the version is 0.x, minor versions may contain breaking changes.
 
+## Unreleased
+
+### docxkeun
+
+- Choose what the AI's work looks like, stage by stage, with `aiActivity: { stages }` or `viewer.activity.stages`: the scan line when it reads the whole document, the shimmer on what it reads, its writing (everything at once as before, or 1–3 paragraphs at a time at reading pace with the rest waiting under a soft shimmer; top to bottom or the page in view first; scrolling to changes out of view or pointing at them with an arrow on the edge of the view) and a new finishing glow. `DEFAULT_STAGES` keeps today's look.
+- `viewer.activity.finish()`: when the AI's reply ends, everything it changed glows once, then the view goes to the first change or arrows point at the changes out of view.
+- A blank paragraph between changed paragraphs is no longer marked as changed.
+
+### docxkeun-mcp
+
+- The live preview's new **Stages…** dialog chooses what shows at each stage of the AI's work; the browser remembers it. With finishing on, the glow comes after 4 seconds without the AI's work or changes.
+
+### docxkeun chat
+
+- The Appearance dialog chooses what shows while Claude works, stage by stage, and the finishing glow comes when Claude's reply ends.
+
 ## 0.4.4 (2026-12-14)
 
 ### docxkeun
