@@ -599,6 +599,8 @@ interface WriteJob {
   timer?: ReturnType<typeof setTimeout>;
   /** Its ink and pen while it is written. */
   els: HTMLElement[];
+  /** The cover over its new text while it waits its turn. */
+  covers?: HTMLElement[];
 }
 
 /** Reading pace: characters a second. */
@@ -656,6 +658,14 @@ export class AiActivity {
   private markEls: HTMLElement[] = [];
   /** Page positions during a drawing pass (see `pass`). */
   private pagePositions: Map<number, { left: number; top: number }> | undefined;
+  /** The body's paragraphs, each paragraph's lines and each run's text items, found once per pass. */
+  private passParas: DocParagraph[] | undefined;
+  private passLines: Map<XmlElement, Array<{ page: Page } & Rect>> | undefined;
+  private passItems: Map<XmlElement, Array<{ page: Page; item: TextItem }>> | undefined;
+  /** The paragraphs (from 0) changed since the last `finish()` drew: what the next one glows. */
+  private recent = new Set<number>();
+  /** The letters the marks colour (the word shimmer's marks). */
+  private markGroups: PaintGroup[] = [];
   /** Letters coloured by the marks, the passing flash of a change, and the working shimmer (later wins). */
   private readonly markPaint: GlyphPaint;
   private readonly flashPaint: GlyphPaint;
@@ -672,8 +682,6 @@ export class AiActivity {
   private readonly pointers = new Map<PointerSlot, { el: HTMLButtonElement; para: number }>();
   /** Changes still being written at reading pace: running ones first started, then those waiting. */
   private queue: WriteJob[] = [];
-  /** The covers over the new text of the writes waiting their turn. */
-  private queuedEls: HTMLElement[] = [];
   /** Whether the paced writes may scroll the view (reveal's `scroll`). */
   private writeScroll = true;
   /** `finish()` came while changes were still to show: it runs once they have. */
@@ -855,8 +863,11 @@ export class AiActivity {
   }
 
   private paragraphs(): DocParagraph[] {
+    if (this.pagePositions && this.passParas) return this.passParas;
     const doc = this.viewer.document;
-    return doc ? paragraphsOf(doc.body().blocks) : [];
+    const paras = doc ? paragraphsOf(doc.body().blocks) : [];
+    if (this.pagePositions) this.passParas = paras;
+    return paras;
   }
 
   /** Where a page point is in the scroll container. */
@@ -875,7 +886,9 @@ export class AiActivity {
   /**
    * Draw as one pass: each page's position is read once and reused. Reading offsetTop right after
    * adding an element makes the browser lay out the whole page again, so reading it per mark costs
-   * one full layout per mark (a long AI review froze the page). Marks never move the pages.
+   * one full layout per mark (a long AI review froze the page). Marks never move the pages. The
+   * paragraphs, their lines and their text are looked up once per pass too: a long queue of paced
+   * writes asks for them per paragraph each time a write ends.
    */
   private pass<T>(draw: () => T): T {
     if (this.pagePositions) return draw();
@@ -884,13 +897,51 @@ export class AiActivity {
       return draw();
     } finally {
       this.pagePositions = undefined;
+      this.passParas = undefined;
+      this.passLines = undefined;
+      this.passItems = undefined;
     }
   }
 
   private lineRects(el: XmlElement): Array<{ page: Page } & Rect> {
+    if (this.pagePositions) {
+      if (!this.passLines) {
+        this.passLines = new Map();
+        for (const page of this.viewer.layout?.pages ?? []) {
+          for (const l of page.lines) {
+            if (!l.paragraph) continue;
+            const lines = this.passLines.get(l.paragraph) ?? [];
+            lines.push({ page, x: l.x, y: l.y, w: l.w, h: l.h });
+            this.passLines.set(l.paragraph, lines);
+          }
+        }
+      }
+      return (this.passLines.get(el) ?? []).map((r) => ({ ...r }));
+    }
     const out: Array<{ page: Page } & Rect> = [];
     for (const page of this.viewer.layout?.pages ?? []) for (const l of page.lines) if (l.paragraph === el) out.push({ page, x: l.x, y: l.y, w: l.w, h: l.h });
     return out;
+  }
+
+  /** The text items drawn from these runs' text, with their pages. */
+  private textItems(nodes: ReadonlySet<XmlElement>): Array<{ page: Page; item: TextItem }> {
+    if (!this.pagePositions) {
+      const out: Array<{ page: Page; item: TextItem }> = [];
+      for (const page of this.viewer.layout?.pages ?? []) for (const item of page.items) if (item.type === 'text' && item.source && nodes.has(item.source.inline.node)) out.push({ page, item: item as TextItem });
+      return out;
+    }
+    if (!this.passItems) {
+      this.passItems = new Map();
+      for (const page of this.viewer.layout?.pages ?? []) {
+        for (const item of page.items) {
+          if (item.type !== 'text' || !item.source) continue;
+          const found = this.passItems.get(item.source.inline.node) ?? [];
+          found.push({ page, item: item as TextItem });
+          this.passItems.set(item.source.inline.node, found);
+        }
+      }
+    }
+    return [...nodes].flatMap((n) => this.passItems!.get(n) ?? []);
   }
 
   /** Rectangles (one per line piece) covering characters [from, to) of a paragraph. */
@@ -898,36 +949,32 @@ export class AiActivity {
     const starts = new Map<XmlElement, number>();
     for (const seg of paragraphText(para, { objects: true }).segments) starts.set(seg.node, seg.start);
     const out: Array<{ page: Page } & Rect> = [];
-    for (const page of this.viewer.layout?.pages ?? []) {
-      for (const item of page.items) {
-        if (item.type !== 'text' || !item.source) continue;
-        const start = starts.get(item.source.inline.node);
-        if (start === undefined) continue;
-        const t = item as TextItem;
-        const isText = item.source.inline.node.name === 'w:t';
-        let run: Rect | undefined;
-        const flush = () => {
-          if (run) out.push({ page, ...run });
-          run = undefined;
-        };
-        for (let i = 0; i < t.chars.length; i++) {
-          const off = start + (isText ? item.source.offsets[i]! : 0);
-          if (off < from || off >= to) {
-            flush();
-            continue;
-          }
-          const top = t.y - t.font.ascent * t.size;
-          const h = (t.font.ascent + t.font.descent) * t.size;
-          const x = t.xs[i]!;
-          const w = t.widths[i]!;
-          if (run && Math.abs(run.x + run.w - x) < 1.5) run.w = x + w - run.x;
-          else {
-            flush();
-            run = { x, y: top, w, h };
-          }
+    for (const { page, item: t } of this.textItems(new Set(starts.keys()))) {
+      const source = t.source!;
+      const start = starts.get(source.inline.node)!;
+      const isText = source.inline.node.name === 'w:t';
+      let run: Rect | undefined;
+      const flush = () => {
+        if (run) out.push({ page, ...run });
+        run = undefined;
+      };
+      for (let i = 0; i < t.chars.length; i++) {
+        const off = start + (isText ? source.offsets[i]! : 0);
+        if (off < from || off >= to) {
+          flush();
+          continue;
         }
-        flush();
+        const top = t.y - t.font.ascent * t.size;
+        const h = (t.font.ascent + t.font.descent) * t.size;
+        const x = t.xs[i]!;
+        const w = t.widths[i]!;
+        if (run && Math.abs(run.x + run.w - x) < 1.5) run.w = x + w - run.x;
+        else {
+          flush();
+          run = { x, y: top, w, h };
+        }
       }
+      flush();
     }
     // Merge pieces on the same line (items split by formatting).
     out.sort((a, b) => a.page.index - b.page.index || a.y - b.y || a.x - b.x);
@@ -1077,9 +1124,12 @@ export class AiActivity {
       this.label.textContent = this.workingText(w);
       if (first) {
         this.moveCaret(first.page, first.x, first.y, first.h, true);
+        // Writes still to show at reading pace lead the view; going to the AI's next paragraph would
+        // pull it away from them and back again.
+        const writing = this.pacing && this.queue.length > 0;
         if (w.mode === 'edit' && this.stageSet.writeGo === 'blink') {
-          if (point) this.pointAtWrite(w.paras[0]! - 1);
-        } else if (scroll) this.ensureVisible(first);
+          if (point && !writing) this.pointAtWrite(w.paras[0]! - 1);
+        } else if (scroll && !writing) this.ensureVisible(first);
       } else if (w.mode === 'read') this.parkCaret();
     });
   }
@@ -1364,6 +1414,7 @@ export class AiActivity {
       this.clearWorking();
       // The marks of earlier changes stay (following their paragraphs); this change's join them.
       this.marks = this.mergeMarks(diff, after);
+      this.recent = this.followRecent(diff);
       this.followPointers(diff);
       // Writes still to show follow their paragraphs; this change's join them (at reading pace).
       const ended = this.followWrites(diff);
@@ -1436,21 +1487,27 @@ export class AiActivity {
    * paragraph as others are added or removed) until this is called, e.g. when a new request starts.
    */
   clearMarks(): void {
-    this.flushWrites();
+    const stopped = this.flushWrites();
     this.cancelFinish();
     for (const slot of [...this.pointers.keys()]) this.point(slot);
     this.marks = [];
+    this.recent = new Set();
     this.drawMarks();
+    // The caret stayed for the writes still to show: with them gone, it settles.
+    if (stopped.length && !this.working) this.settleCaret(0);
   }
 
   /**
    * The AI's reply ended: with the `finish` stage on, everything it changed since `clearMarks()`
    * glows once, then the view goes to the first change (`scroll: false`: it stays) or, with
    * `finishGo: 'blink'`, arrows on the edges point at the changes out of view. Waits for writes still
-   * to show at reading pace.
+   * to show at reading pace. Only this reply's changes count: those since the last `finish()`.
    */
   finish(options: { scroll?: boolean } = {}): void {
-    if (!this.on || !this.stageSet.finish) return;
+    if (!this.on || !this.stageSet.finish) {
+      this.recent = new Set();
+      return;
+    }
     this.finishLater = options;
     this.finishIfDue();
   }
@@ -1467,6 +1524,7 @@ export class AiActivity {
     }
     this.finishLater = undefined;
     this.pass(() => this.drawFinish(later.scroll ?? true));
+    this.recent = new Set();
   }
 
   /** The end of the last reply is over (a new request, more work, Off). */
@@ -1475,9 +1533,22 @@ export class AiActivity {
     clearTimeout(this.finishTimer);
   }
 
+  /** The paragraphs changed since the last finish, following them through `diff`, with its changes. */
+  private followRecent(diff: ParagraphDiff): Set<number> {
+    const out = new Set<number>();
+    for (const [o, n] of diff.same) if (this.recent.has(o)) out.add(n);
+    for (const c of diff.changes) out.add(c.para);
+    return out;
+  }
+
   private drawFinish(scroll: boolean): void {
     const paras = this.paragraphs();
-    const changed = [...new Set(this.marks.map((m) => m.para))].filter((n) => paras[n]).sort((a, b) => a - b);
+    // This reply's changes that still differ from before it (a paragraph changed back has no mark).
+    const marked = new Set(this.marks.map((m) => m.para));
+    const changed = [...this.recent].filter((n) => marked.has(n) && paras[n]).sort((a, b) => a - b);
+    // The last finish's arrows were about its own reply.
+    this.point('up');
+    this.point('down');
     if (!changed.length) return;
     this.point('write');
     let k = 0;
@@ -1578,7 +1649,7 @@ export class AiActivity {
    * of the rest. `rescale`: new writes joined, so speed the waiting ones up if they would run more
    * than `writeMaxLag` seconds behind.
    */
-  private planWrites(rescale = false): void {
+  private planWrites(rescale = false, full = true): void {
     const st = this.stageSet;
     const n = typeof st.writeAtOnce === 'number' ? st.writeAtOnce : Infinity;
     const waiting = this.queue.filter((j) => j.startedAt === undefined);
@@ -1595,7 +1666,7 @@ export class AiActivity {
         this.startWrite(waiting.find((j) => j.para === para)!);
       }
     }
-    this.drawQueued();
+    this.drawQueued(full);
     if (this.queue.length) return;
     if (!this.working) this.settleCaret(0);
     this.finishIfDue();
@@ -1617,15 +1688,17 @@ export class AiActivity {
     this.pass(() => {
       this.stopWrite(job);
       this.queue = this.queue.filter((j) => j !== job);
-      this.drawMarks(new Set([job.para]));
-      this.planWrites();
+      // Only this paragraph's mark and the next write's cover change: the rest keep their animations.
+      this.addMark(job.para);
+      this.planWrites(false, false);
     });
   }
 
   private stopWrite(job: WriteJob): void {
     clearTimeout(job.timer);
-    for (const el of job.els) el.remove();
+    for (const el of [...job.els, ...(job.covers ?? [])]) el.remove();
     job.els = [];
+    job.covers = undefined;
   }
 
   /** Every write stops at once (its text shows); returns their paragraphs. */
@@ -1633,8 +1706,6 @@ export class AiActivity {
     const paras = this.queue.map((j) => j.para);
     for (const job of this.queue) this.stopWrite(job);
     this.queue = [];
-    for (const el of this.queuedEls) el.remove();
-    this.queuedEls = [];
     return paras;
   }
 
@@ -1670,16 +1741,23 @@ export class AiActivity {
     return pieces[0];
   }
 
-  /** Cover the new text of the writes waiting their turn (a soft shimmer only when only formatting changed). */
-  private drawQueued(): void {
-    for (const el of this.queuedEls) el.remove();
-    this.queuedEls = [];
+  /**
+   * Cover the new text of the writes waiting their turn (a soft shimmer only when only formatting
+   * changed). `full`: draw every cover again (the paragraphs moved); otherwise only the covers of
+   * writes that started go.
+   */
+  private drawQueued(full = true): void {
     for (const job of this.queue) {
-      if (job.startedAt !== undefined) continue;
+      if (full || job.startedAt !== undefined) {
+        for (const el of job.covers ?? []) el.remove();
+        job.covers = undefined;
+      }
+      if (job.startedAt !== undefined || job.covers) continue;
       const cls = job.ranges.length ? 'docxkeun-ai-queued' : 'docxkeun-ai-queued docxkeun-ai-queued-soft';
+      job.covers = [];
       for (const r of this.writePieces(job)) {
         const el = this.add(cls, r, 0.5);
-        if (el) this.queuedEls.push(el);
+        if (el) job.covers.push(el);
       }
     }
   }
@@ -1727,79 +1805,98 @@ export class AiActivity {
     this.pass(() => {
       for (const el of this.markEls) el.remove();
       this.markEls = [];
+      this.markGroups = [];
       const paras = this.paragraphs();
-      const painted: PaintGroup[] = [];
       let n = 0;
-      let animate = false;
-      // Marks of the style's own kind fade (or draw) in one after another.
-      const intro = (el: HTMLElement | undefined) => {
-        if (!el) return;
-        if (animate) {
-          el.classList.add('docxkeun-ai-intro');
-          el.style.setProperty('--t', `${Math.min(n++ * 90, 1500)}ms`);
-        }
-        this.markEls.push(el);
-      };
       // A paragraph still being written gets its mark when its write is done.
       const pending = new Set(this.queue.map((j) => j.para));
       for (const m of this.keepMarks ? this.marks : []) {
-        if (pending.has(m.para)) continue;
-        animate = fresh.has(m.para);
         const para = paras[m.para];
-        if (!para) continue;
-        const lines = this.lineRects(para.el);
-        const style = this.aiStyle;
-        if (style === 'highlight') {
-          // The changed paragraph keeps a still tint.
-          for (const r of lines) intro(this.add('docxkeun-ai-mark-tint', r, 1.5));
-          continue;
-        }
-        if (style === 'words') {
-          // The changed words' letters keep the colours (the whole paragraph when only its formatting changed).
-          const glyphs = m.ranges.length ? this.glyphs(para, m.ranges) : m.formatting ? this.glyphs(para) : [];
-          // Decide now: the gradients are written after the loop, when `animate` holds the last mark's value.
-          const cls = animate ? 'docxkeun-ai-in' : undefined;
-          for (const g of glyphs) {
-            const delay = `${Math.min(n++ * 90, 1500)}ms`;
-            painted.push({ glyphs: [g], gradient: (id) => spanGradient(id, 'docxkeun-ai-mark-words', g, cls, delay) });
-          }
-          if (glyphs.length) continue;
-          // Only deletions in this paragraph: nothing to colour, so the margin bar marks it.
-        }
-        if (style === 'underline') {
-          // The changed words; the whole paragraph when only its formatting changed.
-          const rects = m.ranges.length ? m.ranges.flatMap(([from, to]) => this.charRects(para, from, to)) : m.formatting ? lines : [];
-          for (const r of rects) intro(this.add('docxkeun-ai-mark-underline', { ...r, y: r.y + r.h - 0.2, h: 1.4 }));
-          if (rects.length) continue;
-          // Only deletions in this paragraph: nothing to underline, so the margin bar marks it.
-        }
-        // One bar per page the paragraph is on, in the left margin.
-        const byPage = new Map<Page, Array<{ page: Page } & Rect>>();
-        for (const l of lines) byPage.set(l.page, [...(byPage.get(l.page) ?? []), l]);
-        let firstBar = true;
-        for (const [page, ls] of byPage) {
-          const top = Math.min(...ls.map((l) => l.y));
-          const bottom = Math.max(...ls.map((l) => l.y + l.h));
-          const x = Math.max(4, page.content.x - 12);
-          const bar = this.add('docxkeun-ai-bar', { page, x, y: top, w: 3, h: bottom - top });
-          if (!bar) continue;
-          if (!animate) bar.style.animation = 'none';
-          bar.title = this.markTitle(m);
-          this.markEls.push(bar);
-          if (firstBar && animate) {
-            const spark = this.add('docxkeun-ai-spark', { page, x: x + 1.5, y: top, w: 0, h: 0 });
-            if (spark) {
-              spark.textContent = '✦';
-              spark.style.width = spark.style.height = '12px';
-              this.markEls.push(spark);
-            }
-          }
-          firstBar = false;
-        }
+        if (pending.has(m.para) || !para) continue;
+        n = this.drawMark(m, para, fresh.has(m.para), n);
       }
-      this.markPaint.paint(painted);
+      this.markPaint.paint(this.markGroups);
       this.drawMap();
     });
+  }
+
+  /** A write is done: its paragraph's mark appears; the other marks stay as they are. */
+  private addMark(para: number): void {
+    this.pass(() => {
+      const m = this.marks.find((mark) => mark.para === para);
+      const p = this.paragraphs()[para];
+      if (m && p && this.keepMarks) {
+        const glyphs = this.markGroups.length;
+        this.drawMark(m, p, true, 0);
+        if (this.markGroups.length !== glyphs) this.markPaint.paint(this.markGroups);
+      }
+      this.drawMap();
+    });
+  }
+
+  /**
+   * Draw one paragraph's mark (`animate`: it just changed, so it appears with a short animation;
+   * `n` staggers the animations) and return the stagger after it. Letters to colour join `markGroups`.
+   */
+  private drawMark(m: Mark, para: DocParagraph, animate: boolean, n: number): number {
+    // Marks of the style's own kind fade (or draw) in one after another.
+    const intro = (el: HTMLElement | undefined) => {
+      if (!el) return;
+      if (animate) {
+        el.classList.add('docxkeun-ai-intro');
+        el.style.setProperty('--t', `${Math.min(n++ * 90, 1500)}ms`);
+      }
+      this.markEls.push(el);
+    };
+    const lines = this.lineRects(para.el);
+    const style = this.aiStyle;
+    if (style === 'highlight') {
+      // The changed paragraph keeps a still tint.
+      for (const r of lines) intro(this.add('docxkeun-ai-mark-tint', r, 1.5));
+      return n;
+    }
+    if (style === 'words') {
+      // The changed words' letters keep the colours (the whole paragraph when only its formatting changed).
+      const glyphs = m.ranges.length ? this.glyphs(para, m.ranges) : m.formatting ? this.glyphs(para) : [];
+      const cls = animate ? 'docxkeun-ai-in' : undefined;
+      for (const g of glyphs) {
+        const delay = `${Math.min(n++ * 90, 1500)}ms`;
+        this.markGroups.push({ glyphs: [g], gradient: (id) => spanGradient(id, 'docxkeun-ai-mark-words', g, cls, delay) });
+      }
+      if (glyphs.length) return n;
+      // Only deletions in this paragraph: nothing to colour, so the margin bar marks it.
+    }
+    if (style === 'underline') {
+      // The changed words; the whole paragraph when only its formatting changed.
+      const rects = m.ranges.length ? m.ranges.flatMap(([from, to]) => this.charRects(para, from, to)) : m.formatting ? lines : [];
+      for (const r of rects) intro(this.add('docxkeun-ai-mark-underline', { ...r, y: r.y + r.h - 0.2, h: 1.4 }));
+      if (rects.length) return n;
+      // Only deletions in this paragraph: nothing to underline, so the margin bar marks it.
+    }
+    // One bar per page the paragraph is on, in the left margin.
+    const byPage = new Map<Page, Array<{ page: Page } & Rect>>();
+    for (const l of lines) byPage.set(l.page, [...(byPage.get(l.page) ?? []), l]);
+    let firstBar = true;
+    for (const [page, ls] of byPage) {
+      const top = Math.min(...ls.map((l) => l.y));
+      const bottom = Math.max(...ls.map((l) => l.y + l.h));
+      const x = Math.max(4, page.content.x - 12);
+      const bar = this.add('docxkeun-ai-bar', { page, x, y: top, w: 3, h: bottom - top });
+      if (!bar) continue;
+      if (!animate) bar.style.animation = 'none';
+      bar.title = this.markTitle(m);
+      this.markEls.push(bar);
+      if (firstBar && animate) {
+        const spark = this.add('docxkeun-ai-spark', { page, x: x + 1.5, y: top, w: 0, h: 0 });
+        if (spark) {
+          spark.textContent = '✦';
+          spark.style.width = spark.style.height = '12px';
+          this.markEls.push(spark);
+        }
+      }
+      firstBar = false;
+    }
+    return n;
   }
 
   /** The changed letters light up in the AI's colours for a moment (the word shimmer without marks). */

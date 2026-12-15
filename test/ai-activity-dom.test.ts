@@ -471,6 +471,59 @@ describe('AI activity: writing at reading pace', () => {
     expect(on(t.root, 'docxkeun-ai-ink')).toEqual([]);
   });
 
+  it('lets the writes lead the view while they are still to show', async () => {
+    const t = await laidOut(SIX, undefined, undefined, { perPage: 2 });
+    t.view(0);
+    const scrollTo = vi.fn();
+    t.root.scrollTo = scrollTo as never;
+    const activity = new AiActivity(t.viewer, { stages: { writeAtOnce: 1 } });
+    const before = activity.snapshot();
+    new DocxEditor(t.doc).replaceAll('Alpha one.', `Alpha one ${'x'.repeat(80)}.`);
+    t.relayout();
+    const done = activity.reveal(before);
+    await flush();
+    await done;
+    // The AI moves on to page 3 while paragraph 1 is still being written: the view stays with the writing.
+    activity.work([5]);
+    expect(scrollTo).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(3000);
+    activity.work([5]);
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the other waiting covers and the earlier marks as they are when a write ends', async () => {
+    const t = await laidOut(['P aaa.', 'Q bbb.', 'R ccc.']);
+    const activity = new AiActivity(t.viewer, { stages: { writeAtOnce: 1 } });
+    const before = activity.snapshot();
+    const editor = new DocxEditor(t.doc);
+    for (const [from, to] of [['aaa', 'x'], ['bbb', 'y'], ['ccc', 'z']] as const) editor.replaceAll(from, to.repeat(20));
+    t.relayout();
+    const done = activity.reveal(before);
+    await flush();
+    await done;
+    const els = (cls: string, n: number) => [...t.root.querySelectorAll<HTMLElement>(`.${cls}`)].filter((el) => Math.floor((parseFloat(el.style.top) - 67) / 20) + 1 === n);
+    const waiting = els('docxkeun-ai-queued', 3);
+    expect(waiting.length).toBeGreaterThan(0);
+    vi.advanceTimersByTime(500);
+    // Paragraph 1 is done, 2 is being written: 3's cover keeps its shimmer going.
+    expect(waiting.every((el) => el.isConnected)).toBe(true);
+    const mark = els('docxkeun-ai-mark-tint', 1);
+    expect(mark.length).toBeGreaterThan(0);
+    vi.advanceTimersByTime(500);
+    // And 1's mark keeps fading in, rather than being drawn again.
+    expect(mark.every((el) => el.isConnected)).toBe(true);
+    expect(on(t.root, 'docxkeun-ai-mark-tint')).toEqual([1, 2]);
+  });
+
+  it('lets the caret fade when a new request clears the writes still to show', async () => {
+    const t = await twoChanges();
+    const caret = t.root.querySelector<HTMLElement>('.docxkeun-ai-caret')!;
+    expect(caret.style.opacity).toBe('1');
+    t.activity.clearMarks();
+    vi.advanceTimersByTime(3000);
+    expect(caret.style.opacity).toBe('0');
+  });
+
   it('writes as many at once as chosen', async () => {
     const t = await laidOut(['P aaa.', 'Q bbb.', 'R ccc.']);
     const activity = new AiActivity(t.viewer, { stages: { writeAtOnce: 2 } });
@@ -681,6 +734,38 @@ describe('AI activity: finishing', () => {
     await shown;
     return { ...t, activity, scrollTo };
   }
+
+  it("glows and counts only what changed since the last finish, not the earlier replies' changes", async () => {
+    const t = await changed({ finish: true, finishGo: 'blink' }, 0, [3]);
+    finish(t.activity);
+    expect(pointers(t.root).map((el) => el.textContent)).toEqual(['↓ 1 change below']);
+    // The next reply, with the marks of the first still there (the live preview keeps them).
+    const before = t.activity.snapshot();
+    new DocxEditor(t.doc).replaceAll('Gamma one.', 'Gamma one changed.');
+    t.relayout();
+    const shown = t.activity.reveal(before, { scroll: false });
+    await flush();
+    await shown;
+    finish(t.activity);
+    expect(pointers(t.root).map((el) => el.textContent)).toEqual(['↓ 1 change below']);
+    // Only the new change glows (paragraph 5, on page 3), not paragraph 3 from the first reply.
+    expect(pages(t.root, 'docxkeun-ai-finish')).toEqual([2]);
+  });
+
+  it("takes the last finish's arrows away, even when this reply's changes are all in view", async () => {
+    const t = await changed({ finish: true, finishGo: 'blink' }, 0, [5]);
+    finish(t.activity);
+    expect(pointers(t.root).map((el) => el.textContent)).toEqual(['↓ 1 change below']);
+    // A change made in Word, say: no work() in between.
+    const before = t.activity.snapshot();
+    new DocxEditor(t.doc).replaceAll('Alpha two.', 'Alpha two changed.');
+    t.relayout();
+    const shown = t.activity.reveal(before, { scroll: false });
+    await flush();
+    await shown;
+    finish(t.activity);
+    expect(pointers(t.root)).toEqual([]);
+  });
 
   it('does nothing at the end by default', async () => {
     const t = await changed({}, 2, [1, 3]);
