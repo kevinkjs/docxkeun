@@ -672,8 +672,13 @@ export class AiActivity {
   private queuedEls: HTMLElement[] = [];
   /** Whether the paced writes may scroll the view (reveal's `scroll`). */
   private writeScroll = true;
-  /** `finish()` came while writes were still to show: it runs after the last one. */
+  /** `finish()` came while changes were still to show: it runs once they have. */
   private finishLater: { scroll?: boolean } | undefined;
+  private finishTimer: ReturnType<typeof setTimeout> | undefined;
+  /** reveal() calls waiting for the new layout to draw. */
+  private revealing = 0;
+  /** When the ink of the last change shown all at once is done (Date.now()). */
+  private inkUntil = 0;
 
   constructor(private readonly viewer: DocxViewer, options: ActivityOptions = {}) {
     ensureStyle();
@@ -782,7 +787,7 @@ export class AiActivity {
     this.on = on;
     if (on) return;
     this.flushWrites();
-    this.finishLater = undefined;
+    this.cancelFinish();
     this.working = undefined;
     for (const el of [...this.layer.children]) if (el !== this.caret) el.remove();
     this.shimmers = [];
@@ -1024,7 +1029,7 @@ export class AiActivity {
     const paras = [...new Set(paragraphs)].filter((n) => n >= 1).sort((a, b) => a - b);
     const mode = options.mode ?? 'edit';
     // Working again: the end of the last reply is over.
-    this.finishLater = undefined;
+    this.cancelFinish();
     this.point('up');
     this.point('down');
     // Its stage: a read of the whole document is the start, other reads are reading, the rest writing.
@@ -1331,7 +1336,12 @@ export class AiActivity {
    * version: ink, glow, ghosts and cuts now, change bars and the change map until the next change.
    */
   async reveal(before: ParagraphSnapshot | string[], options: { scroll?: boolean } = {}): Promise<ParagraphDiff> {
-    await nextFrame();
+    this.revealing++;
+    try {
+      await nextFrame();
+    } finally {
+      this.revealing--;
+    }
     const paras = this.paragraphs();
     const after = paras.map((p) => paragraphText(p, { objects: true }).text);
     const old = Array.isArray(before) ? { texts: before, formats: [] } : before;
@@ -1358,6 +1368,7 @@ export class AiActivity {
       // Writing off: the change just appears (with its mark); the view stays where it is.
       if (!this.stageSet.write) {
         this.settleCaret(0);
+        this.finishIfDue();
         return diff;
       }
       // A style with its own mark lets the mark fade in; the others get the passing glow. The word
@@ -1409,6 +1420,8 @@ export class AiActivity {
         }
       }
       this.settleCaret(Math.min(t, 2400));
+      this.inkUntil = Date.now() + Math.min(t, 2400);
+      this.finishIfDue();
       return diff;
     });
   }
@@ -1419,7 +1432,7 @@ export class AiActivity {
    */
   clearMarks(): void {
     this.flushWrites();
-    this.finishLater = undefined;
+    this.cancelFinish();
     for (const slot of [...this.pointers.keys()]) this.point(slot);
     this.marks = [];
     this.drawMarks();
@@ -1433,11 +1446,28 @@ export class AiActivity {
    */
   finish(options: { scroll?: boolean } = {}): void {
     if (!this.on || !this.stageSet.finish) return;
-    if (this.queue.length) {
-      this.finishLater = options;
+    this.finishLater = options;
+    this.finishIfDue();
+  }
+
+  /** Run a `finish()` that waited, once no change is still being revealed, written or inked in. */
+  private finishIfDue(): void {
+    const later = this.finishLater;
+    if (!later || this.revealing || this.queue.length) return;
+    clearTimeout(this.finishTimer);
+    const wait = this.inkUntil - Date.now();
+    if (wait > 0) {
+      this.finishTimer = setTimeout(() => this.finishIfDue(), wait);
       return;
     }
-    this.pass(() => this.drawFinish(options.scroll ?? true));
+    this.finishLater = undefined;
+    this.pass(() => this.drawFinish(later.scroll ?? true));
+  }
+
+  /** The end of the last reply is over (a new request, more work, Off). */
+  private cancelFinish(): void {
+    this.finishLater = undefined;
+    clearTimeout(this.finishTimer);
   }
 
   private drawFinish(scroll: boolean): void {
@@ -1563,11 +1593,7 @@ export class AiActivity {
     this.drawQueued();
     if (this.queue.length) return;
     if (!this.working) this.settleCaret(0);
-    if (this.finishLater) {
-      const later = this.finishLater;
-      this.finishLater = undefined;
-      this.drawFinish(later.scroll ?? true);
-    }
+    this.finishIfDue();
   }
 
   private startWrite(job: WriteJob): void {
@@ -1840,6 +1866,7 @@ export class AiActivity {
 
   destroy(): void {
     this.flushWrites();
+    this.cancelFinish();
     for (const fn of this.cleanup) fn();
     clearTimeout(this.hideTimer);
     clearTimeout(this.flashTimer);
