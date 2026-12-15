@@ -526,6 +526,60 @@ export interface ActivityOptions {
   animate?: boolean;
   /** The marks that stay after a change, and the change map on the right edge (default true). */
   marks?: boolean;
+  /** Which stages of the AI's work show, and how (see `ActivityStages`; unset ones keep their defaults). */
+  stages?: Partial<ActivityStages>;
+}
+
+/** Which stages of the AI's work show, and how. */
+export interface ActivityStages {
+  /** The scan line when the AI reads the whole document. */
+  start: boolean;
+  /** The shimmer on the paragraphs the AI reads. */
+  read: boolean;
+  /** The shimmer where the AI is about to write, and the new text inking in. */
+  write: boolean;
+  /**
+   * How many changed paragraphs are written at the same moment. `'all'`: the whole change inks in within
+   * a few seconds. A number: that many at a time at reading pace, the rest waiting their turn.
+   */
+  writeAtOnce: number | 'all';
+  /** Which changed paragraphs are written first: the lowest numbers (`'top'`) or the page in view (`'page'`). */
+  writeOrder: 'top' | 'page';
+  /** Reaching a change out of view: scroll to it, or `'blink'` an arrow on the edge of the view (click to go). */
+  writeGo: 'scroll' | 'blink';
+  /** Seconds the paced writing may run behind the AI: past that it speeds up. */
+  writeMaxLag: number;
+  /** When the AI's reply ends (`finish()`), everything it changed glows once. */
+  finish: boolean;
+  /** Then: scroll to the first change, or `'blink'` arrows toward the changes out of view. */
+  finishGo: 'scroll' | 'blink';
+}
+
+/** Today's look: every stage but finishing, the whole change at once, top to bottom, scrolling. */
+export const DEFAULT_STAGES: Readonly<ActivityStages> = Object.freeze({
+  start: true,
+  read: true,
+  write: true,
+  writeAtOnce: 'all',
+  writeOrder: 'top',
+  writeGo: 'scroll',
+  writeMaxLag: 10,
+  finish: false,
+  finishGo: 'scroll',
+});
+
+/** `current` with the valid values of `change` (unknown keys and invalid values are left out). */
+function mergeStages(current: ActivityStages, change: Partial<ActivityStages> | undefined): ActivityStages {
+  const out = { ...current };
+  if (!change || typeof change !== 'object') return out;
+  for (const key of ['start', 'read', 'write', 'finish'] as const) if (typeof change[key] === 'boolean') out[key] = change[key];
+  const n = change.writeAtOnce;
+  if (n === 'all' || (typeof n === 'number' && Number.isInteger(n) && n >= 1)) out.writeAtOnce = n;
+  if (change.writeOrder === 'top' || change.writeOrder === 'page') out.writeOrder = change.writeOrder;
+  for (const key of ['writeGo', 'finishGo'] as const) if (change[key] === 'scroll' || change[key] === 'blink') out[key] = change[key];
+  const lag = change.writeMaxLag;
+  if (typeof lag === 'number' && Number.isFinite(lag) && lag > 0) out.writeMaxLag = lag;
+  return out;
 }
 
 interface Mark {
@@ -563,6 +617,7 @@ export class AiActivity {
   private on: boolean;
   private motion: boolean;
   private keepMarks: boolean;
+  private stageSet: ActivityStages;
 
   constructor(private readonly viewer: DocxViewer, options: ActivityOptions = {}) {
     ensureStyle();
@@ -570,6 +625,7 @@ export class AiActivity {
     this.on = options.enabled ?? true;
     this.motion = options.animate ?? true;
     this.keepMarks = options.marks ?? true;
+    this.stageSet = mergeStages(DEFAULT_STAGES, options.stages);
     viewer.root.classList.toggle('docxkeun-ai-still', !this.motion);
     const root = viewer.root;
     this.map = document.createElement('div');
@@ -696,6 +752,16 @@ export class AiActivity {
   }
 
   // ---- geometry ----
+
+  /** Which stages of the AI's work show, and how (a copy: set `stages` to change it). */
+  get stages(): ActivityStages {
+    return { ...this.stageSet };
+  }
+
+  /** Change some stages, keeping the rest; values it doesn't know are ignored. */
+  set stages(change: Partial<ActivityStages>) {
+    this.stageSet = mergeStages(this.stageSet, change);
+  }
 
   private paragraphs(): DocParagraph[] {
     const doc = this.viewer.document;

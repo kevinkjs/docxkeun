@@ -4,7 +4,7 @@ import { DocxEditor, paragraphsOf, paragraphText } from '../src/api/index.js';
 import type { Page } from '../src/layout/index.js';
 import { DocxDocument } from '../src/model/index.js';
 import { findAll, textContent } from '../src/xml/index.js';
-import { ACTIVITY_STYLES, AiActivity, type ActivityStyle } from '../src/render/activity.js';
+import { ACTIVITY_STYLES, AiActivity, DEFAULT_STAGES, type ActivityStages, type ActivityStyle } from '../src/render/activity.js';
 import type { DocxViewer } from '../src/render/viewer.js';
 import { buildDocx, p } from './helpers/docx.js';
 import { EMU, inline, textBoxRun, textBoxShape } from './helpers/drawings.js';
@@ -168,6 +168,39 @@ function colouredSpan(gradient: Element): [number, number] {
   const at = [...gradient.querySelectorAll('stop')].filter((s) => s.getAttribute('style')?.includes('--dk-ai')).map((s) => x1 + Number(s.getAttribute('offset')) * (x2 - x1));
   return [Math.min(...at), Math.max(...at)];
 }
+
+describe('AI activity: stages', () => {
+  it('has every stage on but finishing, all writes at once, top to bottom, scrolling', () => {
+    const activity = new AiActivity(host().viewer);
+    const expected: ActivityStages = { start: true, read: true, write: true, writeAtOnce: 'all', writeOrder: 'top', writeGo: 'scroll', writeMaxLag: 10, finish: false, finishGo: 'scroll' };
+    expect(DEFAULT_STAGES).toEqual(expected);
+    expect(activity.stages).toEqual(expected);
+  });
+
+  it('takes stages as an option and changes them at run time, keeping the rest', () => {
+    const activity = new AiActivity(host().viewer, { stages: { writeAtOnce: 2, writeGo: 'blink' } });
+    expect(activity.stages.writeAtOnce).toBe(2);
+    expect(activity.stages.writeGo).toBe('blink');
+    expect(activity.stages.read).toBe(true);
+    activity.stages = { finish: true };
+    expect(activity.stages.finish).toBe(true);
+    expect(activity.stages.writeAtOnce).toBe(2);
+    const copy = activity.stages;
+    copy.read = false;
+    expect(activity.stages.read).toBe(true);
+  });
+
+  it('ignores stage values it does not know', () => {
+    const activity = new AiActivity(host().viewer, { stages: { writeAtOnce: 3 } });
+    activity.stages = { writeAtOnce: 0, writeOrder: 'random', writeGo: 'jump', writeMaxLag: -1, read: 'yes', finishGo: 1 } as never;
+    expect(activity.stages).toEqual({ ...DEFAULT_STAGES, writeAtOnce: 3 });
+    activity.stages = { writeAtOnce: 1.5 } as never;
+    expect(activity.stages.writeAtOnce).toBe(3);
+    activity.stages = { writeAtOnce: 'all', writeMaxLag: 4 };
+    expect(activity.stages.writeAtOnce).toBe('all');
+    expect(activity.stages.writeMaxLag).toBe(4);
+  });
+});
 
 describe('AI activity: effect styles', () => {
   it('lists every style once, highlight first, each with a label and a line', () => {
