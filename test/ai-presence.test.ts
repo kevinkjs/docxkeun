@@ -42,6 +42,19 @@ describe('what changed, for the reveal animation', () => {
     ]);
   });
 
+  it('keeps a paragraph whose text is the same out of the changes, even between changed ones', () => {
+    // Blank paragraphs are never anchors, so they sit in the gap with the changed paragraphs around them.
+    const before = ['Title', 'The Buyer pays.', '', 'The Buyer signs.', 'Last.'];
+    const after = ['Title', 'The Purchaser pays.', '', 'The Purchaser signs.', 'Last.'];
+    const d = diffParagraphs(before, after);
+    expect(d.changes.map((c) => c.para)).toEqual([1, 3]);
+    expect(d.same).toEqual([
+      [0, 0],
+      [2, 2],
+      [4, 4],
+    ]);
+  });
+
   it('reports nothing for an unchanged document', () => {
     expect(diffParagraphs(['a', 'b'], ['a', 'b'])).toEqual({ changes: [], deleted: [], same: [[0, 0], [1, 1]] });
   });

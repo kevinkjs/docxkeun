@@ -157,8 +157,12 @@ export function diffParagraphs(before: string[], after: string[]): ParagraphDiff
       if (match < 0 && oldGap.length === newGap.length && k < oldGap.length) match = k;
       if (match >= 0) {
         for (let i = k; i < match; i++) deleted.push({ at: para, text: oldGap[i]! });
-        const d = diffText(oldGap[match]!, text);
-        changes.push({ para, kind: 'changed', ranges: d.ranges, cuts: d.cuts, before: oldGap[match]!, from: p + ai + match });
+        // The same text (a blank paragraph between changed ones, say) is unchanged; its formatting is still compared.
+        if (oldGap[match] === text) same.push([p + ai + match, para]);
+        else {
+          const d = diffText(oldGap[match]!, text);
+          changes.push({ para, kind: 'changed', ranges: d.ranges, cuts: d.cuts, before: oldGap[match]!, from: p + ai + match });
+        }
         k = match + 1;
       } else {
         changes.push({ para, kind: 'inserted', ranges: text ? [[0, text.length]] : [], cuts: [] });
@@ -1280,9 +1284,10 @@ export class AiActivity {
     if (!this.pointers.size) return;
     this.pass(() => {
       for (const [slot, { el, para }] of [...this.pointers]) {
-        const side = this.side(para);
-        if (side !== 'above' && side !== 'below') this.point(slot);
-        else if (el.classList.contains('below')) el.style.top = `${this.viewer.root.clientHeight - 12}px`;
+        // In view, or jumped past (an outline click, say): the pointer has done its job.
+        const below = el.classList.contains('below');
+        if (this.side(para) !== (below ? 'below' : 'above')) this.point(slot);
+        else if (below) el.style.top = `${this.viewer.root.clientHeight - 12}px`;
       }
     });
   }

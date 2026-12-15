@@ -357,6 +357,21 @@ describe('AI activity: where writing goes', () => {
     expect(pointers(t.root)).toEqual([]);
   });
 
+  it('takes the pointer away when a jump goes past its change', async () => {
+    const t = await laidOut(SIX, undefined, undefined, { perPage: 2 });
+    t.view(0);
+    const activity = new AiActivity(t.viewer, { stages: { writeGo: 'blink' } });
+    const before = activity.snapshot();
+    new DocxEditor(t.doc).replaceAll('Gamma one', 'Gamma changed');
+    t.relayout();
+    await activity.reveal(before);
+    expect(pointers(t.root).map((el) => el.textContent)).toEqual(['↓ Claude is writing · page 3']);
+    // An outline click, say: the change is now above the view, so a pointer down is wrong.
+    t.view(2400);
+    t.root.dispatchEvent(new Event('scroll'));
+    expect(pointers(t.root)).toEqual([]);
+  });
+
   it('takes the writing pointer away when the writing ends, or the effects are switched off', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
