@@ -153,7 +153,7 @@ Stages: `aiActivity: { stages: { writeAtOnce: 1, writeGo: 'blink', finish: true 
 | `finish` | `false` | when the reply ends, everything it changed glows once |
 | `finishGo` | `'scroll'` | then: scroll to the first change, or `'blink'` arrows toward the changes out of view ("↓ 2 changes below") |
 
-The viewer can't tell when the AI's reply ends, so call `viewer.activity.finish()` then (`{ scroll: false }` keeps the view where it is). It waits for writes still to show; a new `work()` or `clearMarks()` cancels it. Arrows go once their change comes into view, or when a jump passes it. Off and Still stay above all of this: with `enabled: false` nothing shows, and without motion changes show at once and arrows don't pulse.
+The viewer can't tell when the AI's reply ends, so call `viewer.activity.finish()` then (`{ scroll: false }` keeps the view where it is). Only the paragraphs changed since the last `finish()` or `clearMarks()` glow and get arrows, so marks kept from earlier replies are left out. It waits for writes still to show; a new `work()` or `clearMarks()` cancels it. Arrows go once their change comes into view, or when a jump passes it. Off and Still stay above all of this: with `enabled: false` nothing shows, and without motion changes show at once and arrows don't pulse.
 
 ### Viewer UI
 
