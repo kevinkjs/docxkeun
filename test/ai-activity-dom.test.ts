@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DocxEditor, paragraphsOf, paragraphText } from '../src/api/index.js';
 import type { Page } from '../src/layout/index.js';
 import { DocxDocument } from '../src/model/index.js';
 import { findAll, textContent } from '../src/xml/index.js';
-import { ACTIVITY_STYLES, AiActivity, DEFAULT_STAGES, type ActivityStages, type ActivityStyle } from '../src/render/activity.js';
+import { ACTIVITY_STYLES, AiActivity, DEFAULT_STAGES, type ActivityOptions, type ActivityStages, type ActivityStyle } from '../src/render/activity.js';
 import type { DocxViewer } from '../src/render/viewer.js';
 import { buildDocx, p } from './helpers/docx.js';
 import { EMU, inline, textBoxRun, textBoxShape } from './helpers/drawings.js';
@@ -130,7 +130,8 @@ async function laidOut(texts: string[], setup?: (editor: DocxEditor) => Promise<
   };
   const perPage = options.perPage ?? Infinity;
   const layout = { pages: [] as Page[] };
-  const relayout = () => {
+  /** Lay the document out again, its lines `dy` points lower; `changed()` then tells the activity. */
+  const relayout = (dy = 0) => {
     const paras = paragraphsOf(doc.body().blocks);
     const pages: Array<Page & { lines: unknown[]; items: unknown[] }> = [];
     const pageFor = (k: number) => {
@@ -142,7 +143,7 @@ async function laidOut(texts: string[], setup?: (editor: DocxEditor) => Promise<
     paras.forEach((para, n) => {
       const page = pageFor(Math.floor(n / perPage));
       const i = perPage === Infinity ? n : n % perPage;
-      const y = 72 + i * 20;
+      const y = 72 + dy + i * 20;
       page.lines.push({ paragraph: para.el, x: 72, y, w: 400, h: 14 });
       for (const seg of paragraphText(para).segments) {
         const chars = [...seg.node.children.map((c) => ('value' in c ? c.value : '')).join('')];
@@ -171,9 +172,14 @@ async function laidOut(texts: string[], setup?: (editor: DocxEditor) => Promise<
       return layout;
     },
     pageElement: (i: number) => (i < layout.pages.length ? pageEls[i] : undefined),
-    on: () => () => {},
+    on: (name: string, fn: () => void) => {
+      if (name === 'layout') listeners.push(fn);
+      return () => {};
+    },
   } as unknown as DocxViewer;
-  return { doc, root, viewer, relayout, view };
+  const listeners: Array<() => void> = [];
+  const changed = () => listeners.forEach((fn) => fn());
+  return { doc, root, viewer, relayout, view, changed };
 }
 
 /** The pages (from 0) the new text inks in on, in the order it does. */
@@ -386,6 +392,240 @@ describe('AI activity: where writing goes', () => {
     t.relayout();
     await activity.reveal(before);
     expect(pointers(t.root)).toEqual([]);
+  });
+});
+
+describe('AI activity: writing at reading pace', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => {
+      queueMicrotask(() => fn(0));
+      return 0;
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  /** The paragraphs (from 1, on a one-page layout) the elements of a class sit on, each once. */
+  const on = (root: HTMLElement, cls: string) => [...new Set([...root.querySelectorAll<HTMLElement>(`.${cls}`)].map((el) => Math.floor((parseFloat(el.style.top) - 67) / 20) + 1))].sort((a, b) => a - b);
+  /** How long the ink takes on paragraph `n` (ms). */
+  const inkTime = (root: HTMLElement, n: number) =>
+    [...root.querySelectorAll<HTMLElement>('.docxkeun-ai-ink')].filter((el) => Math.floor((parseFloat(el.style.top) - 67) / 20) + 1 === n).reduce((sum, el) => sum + parseFloat(el.style.getPropertyValue('--d')), 0);
+  const flush = async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  };
+  /** Paragraphs 1 and 3 get 20 and 40 new characters: 0.5 s and 1 s at reading pace. */
+  async function twoChanges(stages: Partial<ActivityStages> = { writeAtOnce: 1 }, options: ActivityOptions = {}) {
+    const t = await laidOut(['First aaa.', 'Middle.', 'Third ccc.']);
+    t.root.scrollTo = vi.fn() as never;
+    const activity = new AiActivity(t.viewer, { ...options, stages });
+    const before = activity.snapshot();
+    const editor = new DocxEditor(t.doc);
+    editor.replaceAll('aaa', 'b'.repeat(20));
+    editor.replaceAll('ccc', 'd'.repeat(40));
+    t.relayout();
+    const reveal = activity.reveal(before);
+    await flush();
+    await reveal;
+    return { ...t, activity, editor };
+  }
+  async function reveal(t: Awaited<ReturnType<typeof twoChanges>>, edit: () => void) {
+    const before = t.activity.snapshot();
+    edit();
+    t.relayout();
+    const done = t.activity.reveal(before);
+    await flush();
+    await done;
+  }
+
+  it('writes changed paragraphs one at a time at reading pace', async () => {
+    const t = await twoChanges();
+    expect(on(t.root, 'docxkeun-ai-ink')).toEqual([1]);
+    expect(inkTime(t.root, 1)).toBeCloseTo(500);
+    expect(on(t.root, 'docxkeun-ai-queued')).toEqual([3]);
+    expect(on(t.root, 'docxkeun-ai-mark-tint')).toEqual([]);
+    vi.advanceTimersByTime(500);
+    expect(on(t.root, 'docxkeun-ai-mark-tint')).toEqual([1]);
+    expect(on(t.root, 'docxkeun-ai-ink')).toEqual([3]);
+    expect(inkTime(t.root, 3)).toBeCloseTo(1000);
+    expect(on(t.root, 'docxkeun-ai-queued')).toEqual([]);
+    vi.advanceTimersByTime(1000);
+    expect(on(t.root, 'docxkeun-ai-mark-tint')).toEqual([1, 3]);
+    expect(on(t.root, 'docxkeun-ai-ink')).toEqual([]);
+  });
+
+  it('writes as many at once as chosen', async () => {
+    const t = await laidOut(['P aaa.', 'Q bbb.', 'R ccc.']);
+    const activity = new AiActivity(t.viewer, { stages: { writeAtOnce: 2 } });
+    const before = activity.snapshot();
+    const editor = new DocxEditor(t.doc);
+    editor.replaceAll('aaa', 'x'.repeat(40));
+    editor.replaceAll('bbb', 'y'.repeat(80));
+    editor.replaceAll('ccc', 'z'.repeat(40));
+    t.relayout();
+    const done = activity.reveal(before);
+    await flush();
+    await done;
+    expect(on(t.root, 'docxkeun-ai-ink')).toEqual([1, 2]);
+    expect(on(t.root, 'docxkeun-ai-queued')).toEqual([3]);
+    vi.advanceTimersByTime(1000);
+    expect(on(t.root, 'docxkeun-ai-ink')).toEqual([2, 3]);
+    expect(on(t.root, 'docxkeun-ai-mark-tint')).toEqual([1]);
+    vi.advanceTimersByTime(1000);
+    expect(on(t.root, 'docxkeun-ai-mark-tint')).toEqual([1, 2, 3]);
+  });
+
+  it('speeds up to stay within the lag limit', async () => {
+    const t = await laidOut(Array.from({ length: 20 }, (_, i) => `Line ${i} xxx.`));
+    const activity = new AiActivity(t.viewer, { stages: { writeAtOnce: 1 } });
+    const before = activity.snapshot();
+    new DocxEditor(t.doc).replaceAll(/xxx/g, 'y'.repeat(200));
+    t.relayout();
+    const done = activity.reveal(before);
+    await flush();
+    await done;
+    vi.advanceTimersByTime(9000);
+    expect(count(t.root, 'docxkeun-ai-mark-tint')).toBeLessThan(20);
+    vi.advanceTimersByTime(1000);
+    expect(count(t.root, 'docxkeun-ai-mark-tint')).toBe(20);
+  });
+
+  it('takes 0.4 seconds for a formatting change', async () => {
+    const t = await laidOut(['One.', 'Two.']);
+    const activity = new AiActivity(t.viewer, { stages: { writeAtOnce: 1 } });
+    const before = activity.snapshot();
+    new DocxEditor(t.doc).formatParagraph(paragraphsOf(t.doc.body().blocks)[1]!.el, { align: 'center' });
+    t.relayout();
+    const done = activity.reveal(before);
+    await flush();
+    await done;
+    vi.advanceTimersByTime(399);
+    expect(on(t.root, 'docxkeun-ai-mark-tint')).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(on(t.root, 'docxkeun-ai-mark-tint')).toEqual([2]);
+  });
+
+  it('keeps writes on their paragraphs when a paragraph is added above', async () => {
+    const t = await twoChanges();
+    vi.advanceTimersByTime(100);
+    await reveal(t, () => t.editor.insertParagraph('start', 'New.'));
+    expect(on(t.root, 'docxkeun-ai-ink')).toEqual([2]);
+    expect(on(t.root, 'docxkeun-ai-queued')).toEqual([1, 4]);
+    vi.advanceTimersByTime(400);
+    expect(on(t.root, 'docxkeun-ai-mark-tint')).toEqual([2]);
+  });
+
+  it('makes one write of a paragraph changed twice', async () => {
+    const t = await twoChanges();
+    vi.advanceTimersByTime(100);
+    await reveal(t, () => t.editor.replaceAll('d'.repeat(40), 'e'.repeat(40)));
+    expect(on(t.root, 'docxkeun-ai-ink')).toEqual([1]);
+    expect(on(t.root, 'docxkeun-ai-queued')).toEqual([3]);
+    vi.advanceTimersByTime(400);
+    expect(inkTime(t.root, 3)).toBeCloseTo(1000);
+    vi.advanceTimersByTime(1000);
+    expect(on(t.root, 'docxkeun-ai-mark-tint')).toEqual([1, 3]);
+    expect(on(t.root, 'docxkeun-ai-ink')).toEqual([]);
+  });
+
+  it('writes a paragraph again when it changes while being written', async () => {
+    const t = await twoChanges();
+    vi.advanceTimersByTime(100);
+    await reveal(t, () => t.editor.replaceAll('b'.repeat(20), 'c'.repeat(40)));
+    // Its first write stops; the paragraph waits its turn again, after the third (top to bottom: first).
+    expect(on(t.root, 'docxkeun-ai-ink')).toEqual([1]);
+    expect(inkTime(t.root, 1)).toBeCloseTo(1000);
+    expect(on(t.root, 'docxkeun-ai-queued')).toEqual([3]);
+  });
+
+  it('redraws writes where their paragraphs moved after the layout changes', async () => {
+    const t = await twoChanges();
+    const tops = (cls: string) => [...t.root.querySelectorAll<HTMLElement>(`.${cls}`)].map((el) => parseFloat(el.style.top));
+    const [queued] = tops('docxkeun-ai-queued');
+    const [ink] = tops('docxkeun-ai-ink');
+    vi.advanceTimersByTime(200);
+    t.relayout(10);
+    t.changed();
+    await flush();
+    expect(tops('docxkeun-ai-queued')).toEqual([queued! + 10]);
+    expect(tops('docxkeun-ai-ink')).toEqual([ink! + 10]);
+    // The ink carries on where it was: 200 ms in.
+    expect(parseFloat(t.root.querySelector<HTMLElement>('.docxkeun-ai-ink')!.style.getPropertyValue('--t'))).toBeCloseTo(-200);
+    vi.advanceTimersByTime(300);
+    expect(on(t.root, 'docxkeun-ai-mark-tint')).toEqual([1]);
+  });
+
+  it('clears waiting writes on clearMarks, Off and destroy, and fires nothing later', async () => {
+    for (const act of ['clearMarks', 'off', 'destroy'] as const) {
+      const t = await twoChanges();
+      if (act === 'clearMarks') t.activity.clearMarks();
+      if (act === 'off') t.activity.enabled = false;
+      if (act === 'destroy') t.activity.destroy();
+      expect(count(t.root, 'docxkeun-ai-ink'), act).toBe(0);
+      expect(count(t.root, 'docxkeun-ai-queued'), act).toBe(0);
+      vi.advanceTimersByTime(60_000);
+      expect(count(t.root, 'docxkeun-ai-mark-tint'), act).toBe(0);
+      expect(count(t.root, 'docxkeun-ai-ink'), act).toBe(0);
+    }
+  });
+
+  it('shows everything at once without motion', async () => {
+    const t = await twoChanges({ writeAtOnce: 1 }, { animate: false });
+    expect(count(t.root, 'docxkeun-ai-queued')).toBe(0);
+    expect(on(t.root, 'docxkeun-ai-mark-tint')).toEqual([1, 3]);
+  });
+
+  it('shows the waiting writes at once when switched to all at once', async () => {
+    const t = await twoChanges();
+    t.activity.stages = { writeAtOnce: 'all' };
+    expect(count(t.root, 'docxkeun-ai-queued')).toBe(0);
+    expect(count(t.root, 'docxkeun-ai-ink')).toBe(0);
+    expect(on(t.root, 'docxkeun-ai-mark-tint')).toEqual([1, 3]);
+  });
+
+  it('keeps the writing pointer while writes are still to come, even when the AI goes idle', async () => {
+    const t = await laidOut(['Alpha aaa.', 'Alpha two.', 'Beta one.', 'Beta two.', 'Gamma ccc.', 'Gamma two.'], undefined, undefined, { perPage: 2 });
+    t.view(0);
+    const activity = new AiActivity(t.viewer, { stages: { writeAtOnce: 1, writeGo: 'blink' } });
+    const before = activity.snapshot();
+    // One long write out of view: 200 characters, 5 seconds.
+    new DocxEditor(t.doc).replaceAll('ccc', 'd'.repeat(200));
+    t.relayout();
+    const done = activity.reveal(before);
+    await flush();
+    await done;
+    expect(pointers(t.root).length).toBe(1);
+    vi.advanceTimersByTime(100);
+    activity.idle();
+    vi.advanceTimersByTime(4000);
+    expect(pointers(t.root).length).toBe(1);
+    vi.advanceTimersByTime(3500);
+    expect(pointers(t.root)).toEqual([]);
+  });
+
+  it('follows each paragraph as it starts: scroll, or the pointer', async () => {
+    for (const writeGo of ['scroll', 'blink'] as const) {
+      const t = await laidOut(['Alpha aaa.', 'Alpha two.', 'Beta one.', 'Beta two.', 'Gamma ccc.', 'Gamma two.'], undefined, undefined, { perPage: 2 });
+      t.view(0);
+      const scrollTo = vi.fn();
+      t.root.scrollTo = scrollTo as never;
+      const activity = new AiActivity(t.viewer, { stages: { writeAtOnce: 1, writeGo } });
+      const before = activity.snapshot();
+      const editor = new DocxEditor(t.doc);
+      editor.replaceAll('aaa', 'b'.repeat(20));
+      editor.replaceAll('ccc', 'd'.repeat(20));
+      t.relayout();
+      const done = activity.reveal(before);
+      await flush();
+      await done;
+      expect(scrollTo, writeGo).not.toHaveBeenCalled();
+      expect(pointers(t.root), writeGo).toEqual([]);
+      vi.advanceTimersByTime(500);
+      if (writeGo === 'scroll') expect(scrollTo).toHaveBeenCalledTimes(1);
+      else expect(pointers(t.root).map((el) => el.textContent)).toEqual(['↓ Claude is writing · page 3']);
+    }
   });
 });
 
