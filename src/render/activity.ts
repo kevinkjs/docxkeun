@@ -217,7 +217,7 @@ function still(prefix: string): string {
     `${prefix}.docxkeun-ai-scan,${prefix}.docxkeun-ai-ink,${prefix}.docxkeun-ai-pen{display:none}`,
     `${prefix}.docxkeun-ai-glow{animation:docxkeun-ai-fade 3s ease-out both}`,
     `${prefix}.docxkeun-ai-caret{transition:none;animation:none}`,
-    `${prefix}.docxkeun-ai-ghost,${prefix}.docxkeun-ai-cut{animation:docxkeun-ai-fade 2.4s both}`,
+    `${prefix}.docxkeun-ai-ghost,${prefix}.docxkeun-ai-cut,${prefix}.docxkeun-ai-finish{animation:docxkeun-ai-fade 2.4s both}`,
     `${prefix}.docxkeun-ai-bar,${prefix}.docxkeun-ai-spark{animation:none}`,
     // The other working styles, held still.
     `${prefix}.docxkeun-ai-in,${prefix}.docxkeun-ai-flash{animation:none}`,
@@ -282,6 +282,8 @@ const CSS = `
 @keyframes docxkeun-ai-beckon{0%,100%{opacity:1}50%{opacity:.55}}
 .docxkeun-ai-queued{border-radius:2px;background:linear-gradient(90deg,transparent 30%,color-mix(in srgb,var(--dk-ai-1) 16%,transparent) 50%,transparent 70%) 0 0/250% 100% var(--docxkeun-ai-page);animation:docxkeun-ai-queued 1.8s linear infinite}
 .docxkeun-ai-queued-soft{background-color:transparent}
+.docxkeun-ai-finish{border-radius:3px;background:color-mix(in srgb,var(--dk-ai-1) 12%,transparent);box-shadow:0 0 0 1.5px color-mix(in srgb,var(--dk-ai-1) 60%,transparent),0 0 14px color-mix(in srgb,var(--dk-ai-2) 40%,transparent);animation:docxkeun-ai-finish 2.4s ease-out var(--t) both}
+@keyframes docxkeun-ai-finish{0%{opacity:0;transform:scale(.98)}18%{opacity:1;transform:none}60%{opacity:1}to{opacity:0}}
 @keyframes docxkeun-ai-queued{from{background-position:100% 0}to{background-position:-150% 0}}
 .docxkeun-ai-map i{position:absolute;right:0;width:8px;height:4px;border-radius:2px;background:linear-gradient(90deg,var(--dk-ai-1),var(--dk-ai-2));pointer-events:auto;cursor:pointer;opacity:.85}
 .docxkeun-ai-map i:hover{opacity:1;height:6px}
@@ -670,6 +672,8 @@ export class AiActivity {
   private queuedEls: HTMLElement[] = [];
   /** Whether the paced writes may scroll the view (reveal's `scroll`). */
   private writeScroll = true;
+  /** `finish()` came while writes were still to show: it runs after the last one. */
+  private finishLater: { scroll?: boolean } | undefined;
 
   constructor(private readonly viewer: DocxViewer, options: ActivityOptions = {}) {
     ensureStyle();
@@ -778,6 +782,7 @@ export class AiActivity {
     this.on = on;
     if (on) return;
     this.flushWrites();
+    this.finishLater = undefined;
     this.working = undefined;
     for (const el of [...this.layer.children]) if (el !== this.caret) el.remove();
     this.shimmers = [];
@@ -834,7 +839,10 @@ export class AiActivity {
   /** No longer pacing (stages or motion changed): what was still to be written shows now. */
   private unpace(): void {
     if (this.pacing || !this.queue.length) return;
-    this.pass(() => this.drawMarks(new Set(this.flushWrites())));
+    this.pass(() => {
+      this.drawMarks(new Set(this.flushWrites()));
+      this.planWrites();
+    });
   }
 
   private paragraphs(): DocParagraph[] {
@@ -1015,6 +1023,10 @@ export class AiActivity {
     if (!this.on) return;
     const paras = [...new Set(paragraphs)].filter((n) => n >= 1).sort((a, b) => a - b);
     const mode = options.mode ?? 'edit';
+    // Working again: the end of the last reply is over.
+    this.finishLater = undefined;
+    this.point('up');
+    this.point('down');
     // Its stage: a read of the whole document is the start, other reads are reading, the rest writing.
     const st = this.stageSet;
     const shown = mode === 'read' ? (paras.length ? st.read : st.start) : st.write;
@@ -1407,8 +1419,49 @@ export class AiActivity {
    */
   clearMarks(): void {
     this.flushWrites();
+    this.finishLater = undefined;
+    for (const slot of [...this.pointers.keys()]) this.point(slot);
     this.marks = [];
     this.drawMarks();
+  }
+
+  /**
+   * The AI's reply ended: with the `finish` stage on, everything it changed since `clearMarks()`
+   * glows once, then the view goes to the first change (`scroll: false`: it stays) or, with
+   * `finishGo: 'blink'`, arrows on the edges point at the changes out of view. Waits for writes still
+   * to show at reading pace.
+   */
+  finish(options: { scroll?: boolean } = {}): void {
+    if (!this.on || !this.stageSet.finish) return;
+    if (this.queue.length) {
+      this.finishLater = options;
+      return;
+    }
+    this.pass(() => this.drawFinish(options.scroll ?? true));
+  }
+
+  private drawFinish(scroll: boolean): void {
+    const paras = this.paragraphs();
+    const changed = [...new Set(this.marks.map((m) => m.para))].filter((n) => paras[n]).sort((a, b) => a - b);
+    if (!changed.length) return;
+    this.point('write');
+    let k = 0;
+    for (const n of changed) {
+      for (const r of this.lineRects(paras[n]!.el)) {
+        const t = Math.min(k++ * 60, 1200);
+        this.add('docxkeun-ai-finish', r, 2, { '--t': `${t}ms` }, t + 2400);
+      }
+    }
+    if (this.stageSet.finishGo === 'blink') {
+      const above = changed.filter((n) => this.side(n) === 'above');
+      const below = changed.filter((n) => this.side(n) === 'below');
+      const changes = (count: number) => `${count} change${count === 1 ? '' : 's'}`;
+      if (above.length) this.point('up', above[above.length - 1]!, `↑ ${changes(above.length)} above`, 'above');
+      if (below.length) this.point('down', below[0]!, `↓ ${changes(below.length)} below`, 'below');
+    } else if (scroll) {
+      const first = this.lineRects(paras[changed[0]!]!.el)[0];
+      if (first) this.ensureVisible(first);
+    }
   }
 
   /** Cuts (a red tick where words were removed) and removed paragraphs floating away where they were. */
@@ -1508,7 +1561,13 @@ export class AiActivity {
       }
     }
     this.drawQueued();
-    if (!this.queue.length && !this.working) this.settleCaret(0);
+    if (this.queue.length) return;
+    if (!this.working) this.settleCaret(0);
+    if (this.finishLater) {
+      const later = this.finishLater;
+      this.finishLater = undefined;
+      this.drawFinish(later.scroll ?? true);
+    }
   }
 
   private startWrite(job: WriteJob): void {

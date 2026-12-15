@@ -629,6 +629,115 @@ describe('AI activity: writing at reading pace', () => {
   });
 });
 
+describe('AI activity: finishing', () => {
+  const pages = (root: HTMLElement, cls: string) => [...root.querySelectorAll<HTMLElement>(`.${cls}`)].map((el) => Math.floor(parseFloat(el.style.top) / 800));
+  /** Six paragraphs, two to a page; the view on `page` (from 0); the paragraphs `paras` (from 1) changed. */
+  async function changed(stages: Partial<ActivityStages>, page: number, paras: number[], options: ActivityOptions = {}) {
+    const t = await laidOut(SIX, undefined, undefined, { perPage: 2 });
+    t.view(page * 800);
+    const scrollTo = vi.fn();
+    t.root.scrollTo = scrollTo as never;
+    const activity = new AiActivity(t.viewer, { ...options, stages });
+    const before = activity.snapshot();
+    const editor = new DocxEditor(t.doc);
+    for (const n of paras) editor.replaceAll(SIX[n - 1]!, SIX[n - 1]!.replace('.', ' changed.'));
+    t.relayout();
+    await activity.reveal(before, { scroll: false });
+    return { ...t, activity, scrollTo };
+  }
+
+  it('does nothing at the end by default', async () => {
+    const t = await changed({}, 2, [1, 3]);
+    t.activity.finish();
+    expect(count(t.root, 'docxkeun-ai-finish')).toBe(0);
+    expect(t.scrollTo).not.toHaveBeenCalled();
+  });
+
+  it('glows everything changed and goes to the first change', async () => {
+    const t = await changed({ finish: true }, 2, [1, 3]);
+    t.activity.finish();
+    expect(pages(t.root, 'docxkeun-ai-finish')).toEqual([0, 1]);
+    expect(t.scrollTo).toHaveBeenCalledTimes(1);
+    expect(t.scrollTo.mock.calls[0]![0].top).toBeLessThan(800);
+    const still = await changed({ finish: true }, 2, [1, 3]);
+    still.activity.finish({ scroll: false });
+    expect(count(still.root, 'docxkeun-ai-finish')).toBe(2);
+    expect(still.scrollTo).not.toHaveBeenCalled();
+  });
+
+  it('points both ways at the changes out of view, with counts', async () => {
+    const t = await changed({ finish: true, finishGo: 'blink' }, 1, [1, 5, 6]);
+    t.activity.finish();
+    expect(t.scrollTo).not.toHaveBeenCalled();
+    expect(pointers(t.root).map((el) => el.textContent).sort()).toEqual(['↑ 1 change above', '↓ 2 changes below']);
+    t.activity.work([1]);
+    expect(pointers(t.root)).toEqual([]);
+  });
+
+  it('takes the finishing pointers away when a new request starts', async () => {
+    const t = await changed({ finish: true, finishGo: 'blink' }, 1, [1, 5]);
+    t.activity.finish();
+    expect(pointers(t.root).length).toBe(2);
+    t.activity.clearMarks();
+    expect(pointers(t.root)).toEqual([]);
+  });
+
+  it('waits for the last write before finishing', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => {
+      queueMicrotask(() => fn(0));
+      return 0;
+    });
+    try {
+      const t = await laidOut(['First aaa.', 'Middle.', 'Third ccc.']);
+      t.root.scrollTo = vi.fn() as never;
+      const activity = new AiActivity(t.viewer, { stages: { writeAtOnce: 1, finish: true } });
+      const before = activity.snapshot();
+      const editor = new DocxEditor(t.doc);
+      editor.replaceAll('aaa', 'b'.repeat(20));
+      editor.replaceAll('ccc', 'd'.repeat(40));
+      t.relayout();
+      const done = activity.reveal(before);
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      await done;
+      activity.finish();
+      expect(count(t.root, 'docxkeun-ai-finish')).toBe(0);
+      vi.advanceTimersByTime(1499);
+      expect(count(t.root, 'docxkeun-ai-finish')).toBe(0);
+      vi.advanceTimersByTime(1);
+      expect(count(t.root, 'docxkeun-ai-finish')).toBe(2);
+      // Switched to all at once while the finish waits: everything shows, then it finishes.
+      const again = await laidOut(['First aaa.', 'Middle.', 'Third ccc.']);
+      again.root.scrollTo = vi.fn() as never;
+      const other = new AiActivity(again.viewer, { stages: { writeAtOnce: 1, finish: true } });
+      const was = other.snapshot();
+      new DocxEditor(again.doc).replaceAll('ccc', 'd'.repeat(40));
+      again.relayout();
+      const shown = other.reveal(was);
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      await shown;
+      other.finish();
+      other.stages = { writeAtOnce: 'all' };
+      expect(count(again.root, 'docxkeun-ai-finish')).toBe(1);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('glows even when marks are hidden, and does nothing when nothing changed', async () => {
+    const t = await changed({ finish: true }, 0, [1], { marks: false });
+    t.activity.finish();
+    expect(count(t.root, 'docxkeun-ai-finish')).toBe(1);
+    const none = await laidOut(SIX, undefined, undefined, { perPage: 2 });
+    const scrollTo = vi.fn();
+    none.root.scrollTo = scrollTo as never;
+    new AiActivity(none.viewer, { stages: { finish: true } }).finish();
+    expect(count(none.root, 'docxkeun-ai-finish')).toBe(0);
+    expect(scrollTo).not.toHaveBeenCalled();
+  });
+});
+
 describe('AI activity: effect styles', () => {
   it('lists every style once, highlight first, each with a label and a line', () => {
     expect(ACTIVITY_STYLES.map((s) => s.style)).toEqual(['highlight', 'words', 'underline', 'edge', 'spotlight', 'quiet', 'sparkles']);
