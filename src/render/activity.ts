@@ -601,7 +601,8 @@ export class AiActivity {
   private readonly map: HTMLDivElement;
   private readonly caret: HTMLDivElement;
   private readonly label: HTMLSpanElement;
-  private working: { paras: number[]; mode: 'edit' | 'read'; label?: string } | undefined;
+  /** What the AI is working on; `quiet` when its stage is off (the caret's label only). */
+  private working: { paras: number[]; mode: 'edit' | 'read'; label?: string; quiet?: boolean } | undefined;
   private shimmers: HTMLElement[] = [];
   private marks: Mark[] = [];
   private markEls: HTMLElement[] = [];
@@ -940,10 +941,14 @@ export class AiActivity {
   work(paragraphs: number[], options: { mode?: 'edit' | 'read'; label?: string; scroll?: boolean } = {}): void {
     if (!this.on) return;
     const paras = [...new Set(paragraphs)].filter((n) => n >= 1).sort((a, b) => a - b);
-    this.working = { paras, mode: options.mode ?? 'edit', ...(options.label ? { label: options.label } : {}) };
+    const mode = options.mode ?? 'edit';
+    // Its stage: a read of the whole document is the start, other reads are reading, the rest writing.
+    const st = this.stageSet;
+    const shown = mode === 'read' ? (paras.length ? st.read : st.start) : st.write;
+    this.working = { paras, mode, ...(options.label ? { label: options.label } : {}), ...(shown ? {} : { quiet: true }) };
     clearTimeout(this.hideTimer);
-    this.drawWorking(options.scroll ?? true);
-    if (!paras.length && this.working.mode === 'read') this.scan();
+    this.drawWorking(shown && (options.scroll ?? true));
+    if (!paras.length && mode === 'read' && shown) this.scan();
   }
 
   /** The AI finished (without a change to show). */
@@ -973,7 +978,7 @@ export class AiActivity {
       // The lines of each paragraph being worked on.
       const groups = paras.map((p) => this.lineRects(p.el));
       const first = groups.flat()[0];
-      this.drawStyle(groups, first, paras);
+      if (!w.quiet) this.drawStyle(groups, first, paras);
       this.label.textContent = this.workingText(w);
       if (first) {
         this.moveCaret(first.page, first.x, first.y, first.h, true);
@@ -1051,6 +1056,14 @@ export class AiActivity {
     this.caret.classList.toggle('working', working);
   }
 
+  /** The AI is no longer working: its caret shows its name, then fades `after` ms later plus 2.5 s. */
+  private settleCaret(after: number): void {
+    this.caret.classList.remove('working');
+    this.label.textContent = this.name;
+    clearTimeout(this.hideTimer);
+    this.hideTimer = setTimeout(() => (this.caret.style.opacity = '0'), after + 2500);
+  }
+
   /** The caret near the top of the view (reading the whole document). */
   private parkCaret(): void {
     const root = this.viewer.root;
@@ -1119,6 +1132,11 @@ export class AiActivity {
       // The marks of earlier changes stay (following their paragraphs); this change's join them.
       this.marks = this.mergeMarks(diff, after);
       this.drawMarks(new Set(diff.changes.map((c) => c.para)));
+      // Writing off: the change just appears (with its mark); the view stays where it is.
+      if (!this.stageSet.write) {
+        this.settleCaret(0);
+        return diff;
+      }
       // A style with its own mark lets the mark fade in; the others get the passing glow. The word
       // shimmer never tints the paper: without marks, the changed letters light up for a moment.
       const glow = !(OWN_MARK.has(this.aiStyle) && this.keepMarks) && this.aiStyle !== 'words';
@@ -1177,10 +1195,7 @@ export class AiActivity {
           if (first) this.ensureVisible(first);
         }
       }
-      this.caret.classList.remove('working');
-      this.label.textContent = this.name;
-      clearTimeout(this.hideTimer);
-      this.hideTimer = setTimeout(() => (this.caret.style.opacity = '0'), Math.min(t, 2400) + 2500);
+      this.settleCaret(Math.min(t, 2400));
       return diff;
     });
   }

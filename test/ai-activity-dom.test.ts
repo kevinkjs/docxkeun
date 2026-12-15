@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DocxEditor, paragraphsOf, paragraphText } from '../src/api/index.js';
 import type { Page } from '../src/layout/index.js';
 import { DocxDocument } from '../src/model/index.js';
@@ -199,6 +199,46 @@ describe('AI activity: stages', () => {
     activity.stages = { writeAtOnce: 'all', writeMaxLag: 4 };
     expect(activity.stages.writeAtOnce).toBe('all');
     expect(activity.stages.writeMaxLag).toBe(4);
+  });
+
+  it('leaves out the scan line when start is off, keeping the caret', async () => {
+    const on = await laidOut(['One.', 'Two.']);
+    new AiActivity(on.viewer).work([], { mode: 'read' });
+    expect(count(on.root, 'docxkeun-ai-scan')).toBe(1);
+    const off = await laidOut(['One.', 'Two.']);
+    new AiActivity(off.viewer, { stages: { start: false } }).work([], { mode: 'read' });
+    expect(count(off.root, 'docxkeun-ai-scan')).toBe(0);
+    expect(label(off.root)).toBe('Claude is reading…');
+  });
+
+  it('leaves out the reading shimmer when reading is off, and does not scroll', async () => {
+    const t = await laidOut(['One.', 'Two.', 'Three.']);
+    const scrollTo = vi.fn();
+    t.root.scrollTo = scrollTo as never;
+    const activity = new AiActivity(t.viewer, { stages: { read: false } });
+    activity.work([2], { mode: 'read' });
+    expect(count(t.root, 'docxkeun-ai-shimmer')).toBe(0);
+    expect(label(t.root)).toBe('Claude is reading…');
+    expect(scrollTo).not.toHaveBeenCalled();
+    activity.work([2]);
+    expect(count(t.root, 'docxkeun-ai-shimmer')).toBeGreaterThan(0);
+  });
+
+  it('shows changes without the writing effects when writing is off, marks still on', async () => {
+    const t = await laidOut(['First paragraph.', 'Second paragraph.', 'Third paragraph.']);
+    const scrollTo = vi.fn();
+    t.root.scrollTo = scrollTo as never;
+    const activity = new AiActivity(t.viewer, { stages: { write: false } });
+    activity.work([2]);
+    expect(count(t.root, 'docxkeun-ai-shimmer')).toBe(0);
+    expect(label(t.root)).toBe('Claude is editing…');
+    const before = activity.snapshot();
+    new DocxEditor(t.doc).replaceAll('Second', 'Middle');
+    t.relayout();
+    await activity.reveal(before);
+    for (const cls of ['docxkeun-ai-ink', 'docxkeun-ai-glow', 'docxkeun-ai-pen', 'docxkeun-ai-ghost', 'docxkeun-ai-cut']) expect(count(t.root, cls), cls).toBe(0);
+    expect(count(t.root, 'docxkeun-ai-mark-tint')).toBe(1);
+    expect(scrollTo).not.toHaveBeenCalled();
   });
 });
 
