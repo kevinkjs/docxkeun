@@ -2,7 +2,7 @@
 
 All notable changes to docxkeun and docxkeun-fonts. Versions follow [semantic versioning](https://semver.org); while the version is 0.x, minor versions may contain breaking changes.
 
-## Unreleased
+## 0.4.5 (2026-12-15)
 
 ### docxkeun
 
@@ -10,9 +10,9 @@ All notable changes to docxkeun and docxkeun-fonts. Versions follow [semantic ve
 - `viewer.activity.finish()`: when the AI's reply ends, everything it changed glows once, then the view goes to the first change or arrows point at the changes out of view.
 - A blank paragraph between changed paragraphs is no longer marked as changed.
 
-### docxkeun-mcp
+### docxkeun-mcp 0.4.4
 
-- The live preview's new **Stages…** dialog chooses what shows at each stage of the AI's work; the browser remembers it. With finishing on, the glow comes after 4 seconds without the AI's work or changes.
+- The live preview's new **Stages…** dialog chooses what shows at each stage of the AI's work; the browser remembers it. With finishing on, the glow comes after 4 seconds without the AI's work or changes. It needs docxkeun 0.4.5, whose viewer the preview page loads, so the package now requires `docxkeun ^0.4.5`.
 
 ### docxkeun chat
 
