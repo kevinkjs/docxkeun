@@ -116,6 +116,44 @@
         </div>
         <label class="check"><input id="lookMarks" type="checkbox" /> Show marks after each change</label>
         <p id="lookMarksNote" class="small look-note"></p>
+        <fieldset class="look-stages">
+          <legend>What shows while Claude works</legend>
+          <label class="check"><input id="stStart" type="checkbox" /> Start: a scan line when it reads the whole document</label>
+          <label class="check"><input id="stRead" type="checkbox" /> Reading: a shimmer on the paragraphs it reads</label>
+          <label class="check"><input id="stWrite" type="checkbox" /> Writing: its changes ink in</label>
+          <div class="stage-options">
+            <label>At once
+              <select id="stAtOnce">
+                <option value="1">1 paragraph</option>
+                <option value="2">2 paragraphs</option>
+                <option value="3">3 paragraphs</option>
+                <option value="all">Everything</option>
+              </select>
+            </label>
+            <label>Order
+              <select id="stOrder">
+                <option value="top">Top to bottom</option>
+                <option value="page">This page first</option>
+              </select>
+            </label>
+            <label>Out of view
+              <select id="stGo">
+                <option value="scroll">Scroll to it</option>
+                <option value="blink">Point with an arrow</option>
+              </select>
+            </label>
+          </div>
+          <p id="stAtOnceNote" class="small look-note"></p>
+          <label class="check"><input id="stFinish" type="checkbox" /> Finishing: what it changed glows when its reply ends</label>
+          <div class="stage-options">
+            <label>Then
+              <select id="stFinishGo">
+                <option value="scroll">Scroll to the first change</option>
+                <option value="blink">Point at changes out of view</option>
+              </select>
+            </label>
+          </div>
+        </fieldset>
         <div class="dialog-actions">
           <button type="button" id="lookReset">Reset</button>
           <button type="submit" class="primary">Done</button>

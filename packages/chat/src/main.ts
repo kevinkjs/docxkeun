@@ -8,7 +8,7 @@ import { DocxDocument, FontRegistry, loadBundledFonts } from 'docxkeun';
 import { describeSelection, DocxEditor, type SelectionInfo } from 'docxkeun/editor';
 import { exportPdf } from 'docxkeun/pdf';
 import { PasswordRequiredError, WrongPasswordError } from 'docxkeun/security';
-import { ACTIVITY_STYLES, DocxViewer, type ActivityStyle } from 'docxkeun/viewer';
+import { ACTIVITY_STYLES, DEFAULT_STAGES, DocxViewer, type ActivityStages, type ActivityStyle } from 'docxkeun/viewer';
 import { sampleDocx } from '../../../playground/sample.js';
 import { MAX_INSTRUCTIONS } from '../../mcp/src/instructions.js';
 import { activityLabel, numberedObjects, targetParagraphs } from '../../mcp/src/operations.js';
@@ -207,6 +207,74 @@ let selection: { info: SelectionInfo; pane: Pane } | undefined;
     dialog.showModal();
     name.focus();
   });
+}
+
+// Which stages of Claude's work show, and how (in the same dialog); remembered in this browser.
+{
+  const KEY = 'docxkeun-ai-stages';
+  const input = (id: string) => $(id) as HTMLInputElement;
+  const select = (id: string) => $(id) as HTMLSelectElement;
+  const [start, read, write, finish] = ['stStart', 'stRead', 'stWrite', 'stFinish'].map(input) as [HTMLInputElement, HTMLInputElement, HTMLInputElement, HTMLInputElement];
+  const [atOnce, order, go, finishGo] = ['stAtOnce', 'stOrder', 'stGo', 'stFinishGo'].map(select) as [HTMLSelectElement, HTMLSelectElement, HTMLSelectElement, HTMLSelectElement];
+  const apply = (stages: Partial<ActivityStages>) => {
+    // The viewer keeps what it doesn't recognise as it was.
+    for (const { viewer } of panes) viewer.activity.stages = stages;
+  };
+  const fill = () => {
+    const st = panes[0]!.viewer.activity.stages;
+    start.checked = st.start;
+    read.checked = st.read;
+    write.checked = st.write;
+    atOnce.value = String(st.writeAtOnce);
+    order.value = st.writeOrder;
+    go.value = st.writeGo;
+    finish.checked = st.finish;
+    finishGo.value = st.finishGo;
+    for (const s of [atOnce, order, go]) s.disabled = !st.write;
+    finishGo.disabled = !st.finish;
+    $('stAtOnceNote').textContent = !st.write
+      ? 'Changes appear as they land, with their marks.'
+      : st.writeAtOnce === 'all'
+        ? 'Each change inks in within a few seconds.'
+        : 'Changes type in at reading pace; the page may run up to 10 seconds behind Claude.';
+  };
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(KEY) ?? 'null');
+    if (saved && typeof saved === 'object') apply(saved as Partial<ActivityStages>);
+  } catch {
+    // Storage blocked or unreadable: the defaults.
+  }
+  for (const el of [start, read, write, atOnce, order, go, finish, finishGo]) {
+    el.addEventListener('change', () => {
+      const stages: Partial<ActivityStages> = {
+        start: start.checked,
+        read: read.checked,
+        write: write.checked,
+        writeAtOnce: atOnce.value === 'all' ? 'all' : Number(atOnce.value),
+        writeOrder: order.value as ActivityStages['writeOrder'],
+        writeGo: go.value as ActivityStages['writeGo'],
+        finish: finish.checked,
+        finishGo: finishGo.value as ActivityStages['finishGo'],
+      };
+      apply(stages);
+      fill();
+      try {
+        localStorage.setItem(KEY, JSON.stringify(panes[0]!.viewer.activity.stages));
+      } catch {
+        // Not remembered, still applied.
+      }
+    });
+  }
+  $('lookReset').addEventListener('click', () => {
+    apply(DEFAULT_STAGES);
+    fill();
+    try {
+      localStorage.removeItem(KEY);
+    } catch {
+      // Nothing to forget.
+    }
+  });
+  $('look').addEventListener('click', fill);
 }
 
 // The user's own instructions for Claude; remembered in this browser, and kept when another document opens.
@@ -833,7 +901,11 @@ async function send(text: string): Promise<void> {
     if (frame) render();
     waiting.remove();
     setBusy(undefined);
-    for (const p of panes) if (![...changed].some((d) => p.open === d)) p.viewer.activity.idle();
+    for (const p of panes) {
+      // The reply is over: what it changed glows (when Finishing is on); the other panes go idle.
+      if ([...changed].some((d) => p.open === d)) p.viewer.activity.finish();
+      else p.viewer.activity.idle();
+    }
   }
 
   // The documents this reply changed that are still open where they were.

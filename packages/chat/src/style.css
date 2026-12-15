@@ -109,6 +109,13 @@ button.link { border: 0; padding: 0; background: none; color: var(--accent); tex
 .look-label { position: absolute; left: 12px; top: 6px; font: 600 11px/1 system-ui, sans-serif; color: var(--look-text, #fff); padding: 3px 6px; border-radius: 4px 4px 4px 0; background: linear-gradient(90deg, var(--look-1), var(--look-2)); }
 .look-style { width: 100%; margin-bottom: 4px; }
 .look-note { margin: 0 0 10px !important; min-height: 1.3em; }
+.look-stages { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px 4px; margin: 0 0 14px; }
+.look-stages legend { font-weight: 600; padding: 0 4px; }
+.look-stages .stage-options { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 0 0 8px 22px; }
+.look-stages .stage-options label { font-weight: 400; font-size: 12.5px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; margin: 0; }
+.look-stages .stage-options select { font-size: 13px; }
+.look-stages .stage-options select:disabled { opacity: .55; }
+.key-dialog:has(.look-stages) { max-height: calc(100vh - 32px); overflow-y: auto; }
 .look-shimmer { position: relative; display: inline-block; margin-left: 6px; padding: 1px 2px; border-radius: 3px; }
 .look-other { display: block; margin: 8px 0 0 8px; color: var(--muted); transition: opacity .3s; }
 .look-spark { display: none; position: absolute; font-size: 11px; color: var(--look-2); animation: look-float 2.4s ease-in-out infinite both; }
